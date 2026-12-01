@@ -1,7 +1,7 @@
 [project]
 name = "crenet-governance"
 version = "0.1.0"
-description = "Centralized governance layer and MCP compliance server for Crenet Games"
+description = "FastMCP governance server, AST/coverage-ratcheted atomic commit tooling, and 2-stage LLM-as-Judge CI evaluations for agentic workflows"
 authors = [
     { name = "Emmanuel Jimenez", email = "hello@crenet.games" }
 ]
