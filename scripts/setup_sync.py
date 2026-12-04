@@ -232,6 +232,87 @@ def disable_asset_provenance(cfg_path: Path) -> None:
     cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+def sync_fenced_aiignore(target: Path, template: Path) -> str:
+    """Create or refresh fenced crenet-governance `.aiignore` rules while keeping custom ones."""
+    if not target.exists():
+        target.write_bytes(template.read_bytes())
+        return "created"
+
+    tpl_lines = template.read_text(encoding="utf-8").splitlines()
+    if FENCE_START in tpl_lines and FENCE_END in tpl_lines:
+        s_idx = tpl_lines.index(FENCE_START)
+        e_idx = tpl_lines.index(FENCE_END, s_idx + 1)
+        header_default = tpl_lines[:s_idx]
+        fenced_inner = tpl_lines[s_idx + 1 : e_idx]
+        fenced_block = tpl_lines[s_idx : e_idx + 1]
+    else:
+        header_default = []
+        fenced_inner = [ln for ln in tpl_lines if ln.strip()]
+        fenced_block = [FENCE_START, *tpl_lines, FENCE_END]
+
+    managed_rules = {
+        ln.strip() for ln in fenced_inner if ln.strip() and not ln.strip().startswith("#")
+    } | {"*.pyc"}
+
+    cur_lines = target.read_text(encoding="utf-8").splitlines()
+    stripped_lines: list[str] = []
+    inside_fence = False
+    for line in cur_lines:
+        s = line.strip()
+        if s == FENCE_START:
+            inside_fence = True
+            continue
+        if s == FENCE_END:
+            inside_fence = False
+            continue
+        if not inside_fence:
+            stripped_lines.append(line)
+
+    paragraphs: list[list[str]] = []
+    buf: list[str] = []
+    for line in stripped_lines:
+        if not line.strip():
+            if buf:
+                paragraphs.append(buf)
+                buf = []
+        else:
+            buf.append(line)
+    if buf:
+        paragraphs.append(buf)
+
+    if paragraphs and all(ln.lstrip().startswith("#") for ln in paragraphs[0]):
+        header_block = paragraphs[0]
+        body_paragraphs = paragraphs[1:]
+    else:
+        header_block = [ln for ln in header_default if ln.strip()]
+        body_paragraphs = paragraphs
+
+    custom_paragraphs: list[list[str]] = []
+    for para in body_paragraphs:
+        kept_comments: list[str] = []
+        kept_rules: list[str] = []
+        for ln in para:
+            s = ln.strip()
+            if s.startswith("#"):
+                kept_comments.append(ln)
+            elif s not in managed_rules:
+                kept_rules.append(ln)
+        if kept_rules:
+            custom_paragraphs.append([*kept_comments, *kept_rules])
+
+    out: list[str] = []
+    if header_block:
+        out.extend(header_block)
+    for para in custom_paragraphs:
+        if out:
+            out.append("")
+        out.extend(para)
+    if out:
+        out.append("")
+    out.extend(fenced_block)
+
+    target.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return "updated"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -257,6 +338,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt = sub.add_parser("opt-out", help="Set asset_provenance=false in .crenet-governance.json.")
     p_opt.add_argument("cfg_path", type=Path)
 
+    p_ai = sub.add_parser("aiignore", help="Sync fenced crenet-governance rules in .aiignore.")
+    p_ai.add_argument("target", type=Path)
+    p_ai.add_argument("template", type=Path)
 
     return parser
 
@@ -284,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
         disable_asset_provenance(args.cfg_path)
         return 0
 
+    if args.subcommand == "aiignore":
+        print(sync_fenced_aiignore(args.target, args.template))
         return 0
 
     return 1

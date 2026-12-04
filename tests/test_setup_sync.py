@@ -149,3 +149,46 @@ def test_disable_asset_provenance_and_cli_dispatch(tmp_path: Path):
         "coverage": False,
         "asset_provenance": False,
     }
+
+
+def test_sync_fenced_aiignore_creates_deduplicates_and_refreshes(tmp_path: Path):
+    """Creates missing .aiignore, deduplicates managed rules, and retains custom paragraphs."""
+    template = tmp_path / "tpl.aiignore"
+    template.write_text(
+        "# Studio Ignore Header\n"
+        "\n"
+        "# >>> crenet-governance >>>\n"
+        "node_modules/\n"
+        "*.py[cod]\n"
+        ".venv/\n"
+        "# <<< crenet-governance <<<\n",
+        encoding="utf-8",
+    )
+
+    fresh_target = tmp_path / "fresh.aiignore"
+    assert setup_sync.sync_fenced_aiignore(fresh_target, template) == "created"
+    assert fresh_target.read_text(encoding="utf-8") == template.read_text(encoding="utf-8")
+
+    existing = tmp_path / "existing.aiignore"
+    existing.write_text(
+        "# Existing Header\n"
+        "\n"
+        "# Custom Runtime\n"
+        "workspace/\n"
+        "node_modules/\n"
+        "\n"
+        "# Managed-Only Paragraph\n"
+        "*.pyc\n"
+        ".venv/\n",
+        encoding="utf-8",
+    )
+    assert setup_sync.main(["aiignore", str(existing), str(template)]) == 0
+    synced = existing.read_text(encoding="utf-8")
+    fence_pos = synced.index("# >>> crenet-governance >>>")
+    assert "# Existing Header" in synced[:fence_pos]
+    assert "# Custom Runtime" in synced[:fence_pos]
+    assert "workspace/" in synced[:fence_pos]
+    assert "# Managed-Only Paragraph" not in synced[:fence_pos]
+    assert "*.pyc" not in synced.splitlines()
+    assert synced.splitlines().count("node_modules/") == 1
+    assert "*.py[cod]" in synced.splitlines()

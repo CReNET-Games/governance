@@ -123,6 +123,11 @@ def test_setup_script_initialization(mock_parent_workspace: Path):
     # 2b. Verify canonical .aiignore and agent ignore symlinks
     canonical_aiignore = mock_parent_workspace / ".aiignore"
     assert canonical_aiignore.is_file()
+    ai_text = canonical_aiignore.read_text(encoding="utf-8")
+    assert "# >>> crenet-governance >>>" in ai_text
+    assert "*.py[cod]" in ai_text
+    assert "coverage.json" in ai_text
+    assert "*.sqlite" in ai_text
     for ignore_link_name in AI_IGNORE_SYMLINKS:
         ignore_link = mock_parent_workspace / ignore_link_name
         assert ignore_link.is_symlink()
@@ -335,6 +340,57 @@ def test_setup_script_global_install_and_clean(mock_parent_workspace: Path, tmp_
     assert claude_after["numStartups"] == 3
     assert "crenet-governance" not in claude_after["mcpServers"]
     assert claude_after["mcpServers"]["existing-claude"] == {"command": "bar"}
+
+
+def test_setup_script_fenced_aiignore_preserves_custom_and_refreshes(mock_parent_workspace: Path):
+    """Verifies setup.sh syncs fenced .aiignore defaults without losing project rules or duplicating entries."""
+    submodule_setup = mock_parent_workspace / "governance" / "setup.sh"
+    target_aiignore = mock_parent_workspace / ".aiignore"
+    target_aiignore.write_text(
+        "\n".join(
+            [
+                "# Custom Repo AI Ignore",
+                "",
+                "# Bootstrapped Vendor & Runtime",
+                "vendor/",
+                "workspace/",
+                "decklist.txt",
+                "",
+                "# Dependencies",
+                "node_modules/",
+                "*.pyc",
+                ".venv/",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    subprocess.run([str(submodule_setup)], cwd=mock_parent_workspace, check=True)
+
+    ai_text = target_aiignore.read_text(encoding="utf-8")
+    fence_pos = ai_text.index("# >>> crenet-governance >>>")
+    assert "# Custom Repo AI Ignore" in ai_text[:fence_pos]
+    assert "# Bootstrapped Vendor & Runtime" in ai_text[:fence_pos]
+    assert "vendor/" in ai_text[:fence_pos]
+    assert "workspace/" in ai_text[:fence_pos]
+    assert "decklist.txt" in ai_text[:fence_pos]
+    assert ai_text.count("# >>> crenet-governance >>>") == 1
+    assert ai_text.splitlines().count("node_modules/") == 1
+    assert "*.pyc" not in ai_text.splitlines()
+    assert "*.py[cod]" in ai_text.splitlines()
+
+    # Subsequent template update refreshes only the fenced block while retaining vendor/
+    tpl_aiignore = mock_parent_workspace / "governance" / ".aiignore"
+    tpl_text = tpl_aiignore.read_text(encoding="utf-8").replace("# <<< crenet-governance <<<", "*.onnx\n# <<< crenet-governance <<<")
+    tpl_aiignore.write_text(tpl_text, encoding="utf-8")
+
+    subprocess.run([str(submodule_setup)], cwd=mock_parent_workspace, check=True)
+
+    refreshed = target_aiignore.read_text(encoding="utf-8")
+    assert "*.onnx" in refreshed.splitlines()
+    assert "vendor/" in refreshed[: refreshed.index("# >>> crenet-governance >>>")]
+    assert refreshed.count("# >>> crenet-governance >>>") == 1
 
 
 def test_setup_script_rejects_non_git_parent(tmp_path: Path):

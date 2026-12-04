@@ -233,9 +233,9 @@ if [ "$SCRIPT_DIR" != "$PARENT_DIR" ]; then
   [ -L "$PARENT_DIR/.mcp.json" ] && rm -f "$PARENT_DIR/.mcp.json"
 
   # 3d. Canonical .aiignore + Agent Ignore Symlinks
-  if [ -f "$SCRIPT_DIR/.aiignore" ] && [ ! -f "$PARENT_DIR/.aiignore" ]; then
-    cp "$SCRIPT_DIR/.aiignore" "$PARENT_DIR/.aiignore"
-    echo "✔ Created canonical .aiignore in $PARENT_DIR/.aiignore"
+  if [ -f "$SCRIPT_DIR/.aiignore" ]; then
+    aiignore_status="$(python3 "$SCRIPT_DIR/scripts/setup_sync.py" aiignore "$PARENT_DIR/.aiignore" "$SCRIPT_DIR/.aiignore")"
+    echo "✔ Synchronized fenced .aiignore ($aiignore_status) in $PARENT_DIR/.aiignore"
   fi
   if [ -f "$PARENT_DIR/.aiignore" ]; then
     for ignore_link in "${AI_IGNORE_SYMLINKS[@]}"; do

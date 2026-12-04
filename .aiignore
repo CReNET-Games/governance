@@ -1,8 +1,10 @@
 # Crenet Games Canonical AI Agent & Search Ignore (.aiignore)
 # Managed via governance submodule (`./governance/setup.sh`).
+# Add project-specific ignore rules above the fenced crenet-governance block.
 # Vendor-specific ignore files (.geminiignore, .aiexclude, .cursorignore, .claudeignore,
 # .clineignore, .rooignore, .aiderignore, .codeiumignore, .rgignore) symlink to `.aiignore`.
 
+# >>> crenet-governance >>>
 # Dependencies & Virtual Environments
 node_modules/
 **/node_modules/
@@ -10,9 +12,16 @@ node_modules/
 **/.venv/
 __pycache__/
 **/__pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+**/.pytest_cache/
+.ruff_cache/
+**/.ruff_cache/
+.mypy_cache/
+**/.mypy_cache/
 
-# Build & Bundle Outputs
+# Build, Bundle & Coverage Outputs
 dist/
 **/dist/
 build/
@@ -21,6 +30,10 @@ build/
 out/
 coverage/
 **/coverage/
+htmlcov/
+.coverage
+coverage.json
+coverage.xml
 *.js.map
 *.d.ts.map
 *.tsbuildinfo
@@ -29,12 +42,17 @@ coverage/
 package-lock.json
 **/package-lock.json
 pnpm-lock.yaml
+**/pnpm-lock.yaml
 yarn.lock
+**/yarn.lock
 uv.lock
 **/uv.lock
 
-# Binary Archives, Scratch Captures & Media Blobs
+# Binary Archives, Databases, Scratch Captures & Media Blobs
 *.zip
+*.sqlite
+*.sqlite3
+*.sqlite-*
 *.mp4
 *.webm
 *.ogg
@@ -49,3 +67,4 @@ artifacts/storefront/*
 .TODO
 TODO.md
 .git/
+# <<< crenet-governance <<<
