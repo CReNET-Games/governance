@@ -54,60 +54,7 @@ if [ "$GLOBAL_MODE" -eq 1 ] && [ "$DISABLE_ASSET_PROVENANCE" -eq 1 ]; then
 fi
 
 update_global_mcp_configs() {
-  local mode="$1"
-  local launcher_path="$2"
-  python3 - "$mode" "$launcher_path" "$HOME" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-mode = sys.argv[1]
-launcher_path = sys.argv[2]
-home = Path(sys.argv[3])
-
-targets = [
-    ("Antigravity", home / ".gemini" / "config" / "mcp_config.json", {"command": launcher_path, "args": []}, True),
-    ("Cursor", home / ".cursor" / "mcp.json", {"command": launcher_path, "args": []}, True),
-    ("Claude Code", home / ".claude.json", {"type": "stdio", "command": launcher_path, "args": []}, False),
-]
-
-for label, cfg_path, entry, always_create in targets:
-    if mode == "install":
-        if not always_create and not cfg_path.exists() and not (home / ".claude").exists():
-            continue
-        if cfg_path.exists():
-            raw = cfg_path.read_text(encoding="utf-8").strip()
-            data = json.loads(raw) if raw else {}
-            if not isinstance(data, dict):
-                raise ValueError(f"Expected JSON object in {cfg_path}")
-        else:
-            data = {}
-        servers = data.get("mcpServers")
-        if servers is None:
-            servers = {}
-        elif not isinstance(servers, dict):
-            raise ValueError(f"Expected 'mcpServers' object in {cfg_path}")
-        servers["crenet-governance"] = entry
-        data["mcpServers"] = servers
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        print(f"✔ Registered crenet-governance MCP in {label} ({cfg_path})")
-    elif mode == "uninstall":
-        if not cfg_path.exists():
-            continue
-        raw = cfg_path.read_text(encoding="utf-8").strip()
-        if not raw:
-            continue
-        data = json.loads(raw)
-        if not isinstance(data, dict):
-            raise ValueError(f"Expected JSON object in {cfg_path}")
-        servers = data.get("mcpServers")
-        if isinstance(servers, dict) and "crenet-governance" in servers:
-            servers.pop("crenet-governance", None)
-            data["mcpServers"] = servers
-            cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-            print(f"✔ Removed crenet-governance MCP from {label} ({cfg_path})")
-PY
+  python3 "$SCRIPT_DIR/scripts/setup_sync.py" mcp-configs "$1" "$2" "$HOME"
 }
 
 if [ "$GLOBAL_MODE" -eq 1 ]; then
@@ -154,149 +101,11 @@ if [ ! -e "$PARENT_DIR/.git" ]; then
 fi
 
 update_fenced_gitignore() {
-  local gi_path="$1"
-  local mode="$2"
-  shift 2
-  python3 - "$gi_path" "$mode" "$@" <<'PY'
-import sys
-from pathlib import Path
-
-gi_path = Path(sys.argv[1])
-mode = sys.argv[2]
-entries = sys.argv[3:]
-
-START = "# >>> crenet-governance >>>"
-END = "# <<< crenet-governance <<<"
-
-legacy_exact = {
-    "# Crenet Governance Symlinks (Managed via ./governance/setup.sh)",
-    ".agents/rules/governance",
-    ".agents/hooks.json",
-    ".agents/plugins/crenet-governance",
-    ".claude/",
-    ".mcp.json",
-    ".claude/hooks/check_assets.sh",
-    ".claude/settings.json",
-}
-
-lines = gi_path.read_text(encoding="utf-8").splitlines() if gi_path.exists() else []
-out: list[str] = []
-inside_fence = False
-for line in lines:
-    stripped = line.strip()
-    if stripped == START:
-        inside_fence = True
-        continue
-    if stripped == END:
-        inside_fence = False
-        continue
-    if inside_fence:
-        continue
-    if stripped in legacy_exact or stripped.startswith(".agents/skills/") or stripped.startswith(".claude/skills/") or stripped in {
-        ".geminiignore", ".aiexclude", ".cursorignore", ".claudeignore",
-        ".clineignore", ".rooignore", ".aiderignore", ".codeiumignore", ".rgignore",
-    }:
-        continue
-    out.append(line)
-
-while out and not out[-1].strip():
-    out.pop()
-
-if mode == "install" and entries:
-    if out:
-        out.append("")
-    out.append(START)
-    out.extend(entries)
-    out.append(END)
-
-gi_path.write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
-PY
+  python3 "$SCRIPT_DIR/scripts/setup_sync.py" gitignore "$@"
 }
 
 update_fenced_agents_md() {
-  local agents_path="$1"
-  local mode="$2"
-  local rules_dir="$3"
-  python3 - "$agents_path" "$mode" "$rules_dir" <<'PY'
-import sys
-from pathlib import Path
-
-agents_path = Path(sys.argv[1])
-mode = sys.argv[2]
-rules_dir = Path(sys.argv[3])
-
-START = "<!-- Crenet Governance Rules -->"
-END = "<!-- /Crenet Governance Rules -->"
-
-if not agents_path.exists():
-    if mode == "uninstall":
-        sys.exit(0)
-    lines = [
-        "# Project Agent Guidelines",
-        "",
-        "This repository uses Crenet Games governance standards.",
-        "",
-        "## Project-Specific Guidelines",
-        "Add game-specific directives and rules below.",
-    ]
-    created = True
-else:
-    lines = agents_path.read_text(encoding="utf-8").splitlines()
-    created = False
-
-out: list[str] = []
-inside_fence = False
-inside_legacy = False
-for line in lines:
-    s = line.strip()
-    if s == START:
-        inside_fence = True
-        inside_legacy = True
-        continue
-    if s == END:
-        inside_fence = False
-        inside_legacy = False
-        continue
-    if inside_fence and not inside_legacy:
-        continue
-    if inside_legacy:
-        if (
-            s == "## Studio Governance Standards"
-            or "inherits global Crenet Games standards" in s
-            or ".agents/rules/governance/" in s
-            or not s
-        ):
-            continue
-        inside_fence = False
-        inside_legacy = False
-    if (
-        s == "## Studio Governance Standards"
-        or "inherits global Crenet Games standards" in s
-        or ".agents/rules/governance/" in s
-    ):
-        continue
-    out.append(line)
-
-while out and not out[-1].strip():
-    out.pop()
-
-if mode == "install":
-    rule_files = sorted(rules_dir.glob("*.md")) if rules_dir.is_dir() else []
-    block = [
-        START,
-        "## Studio Governance Standards",
-        "This project inherits global Crenet Games standards from the `governance` submodule:",
-    ]
-    for rf in rule_files:
-        block.append(f"- @[{rf.stem}](.agents/rules/governance/{rf.name})")
-    block.append(END)
-    if out:
-        out.append("")
-    out.extend(block)
-
-agents_path.write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
-print("created" if created else "updated")
-PY
+  python3 "$SCRIPT_DIR/scripts/setup_sync.py" agents-md "$1" "$2" "$3"
 }
 
 # Uninstall / Clean mode
@@ -459,18 +268,7 @@ fi
 
 # 7. Optional project-level asset provenance opt-out (.crenet-governance.json)
 if [ "$DISABLE_ASSET_PROVENANCE" -eq 1 ]; then
-  python3 - "$PARENT_DIR/.crenet-governance.json" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-cfg_path = Path(sys.argv[1])
-data = {}
-if cfg_path.exists():
-    data = json.loads(cfg_path.read_text(encoding="utf-8"))
-data["asset_provenance"] = False
-cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-PY
+  python3 "$SCRIPT_DIR/scripts/setup_sync.py" opt-out "$PARENT_DIR/.crenet-governance.json"
   echo "✔ Set \"asset_provenance\": false in $PARENT_DIR/.crenet-governance.json"
 fi
 
