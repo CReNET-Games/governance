@@ -10,6 +10,8 @@ from pathlib import Path
 
 FENCE_START = "# >>> crenet-governance >>>"
 FENCE_END = "# <<< crenet-governance <<<"
+AGENTS_START = "<!-- Crenet Governance Rules -->"
+AGENTS_END = "<!-- /Crenet Governance Rules -->"
 
 AI_IGNORE_SYMLINKS = frozenset(
     {
@@ -148,6 +150,79 @@ def sync_fenced_gitignore(gi_path: Path, mode: str, entries: list[str]) -> None:
     gi_path.write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
 
 
+def sync_fenced_agents_md(agents_path: Path, mode: str, rules_dir: Path) -> str | None:
+    """Update or remove the fenced Studio Governance Standards block in `AGENTS.md`."""
+    if not agents_path.exists():
+        if mode == "uninstall":
+            return None
+        lines = [
+            "# Project Agent Guidelines",
+            "",
+            "This repository uses Crenet Games governance standards.",
+            "",
+            "## Project-Specific Guidelines",
+            "Add game-specific directives and rules below.",
+        ]
+        created = True
+    else:
+        lines = agents_path.read_text(encoding="utf-8").splitlines()
+        created = False
+
+    out: list[str] = []
+    inside_fence = False
+    inside_legacy = False
+
+    for line in lines:
+        s = line.strip()
+        if s == AGENTS_START:
+            inside_fence = True
+            inside_legacy = True
+            continue
+        if s == AGENTS_END:
+            inside_fence = False
+            inside_legacy = False
+            continue
+        if inside_fence and not inside_legacy:
+            continue
+        if inside_legacy:
+            if (
+                s == "## Studio Governance Standards"
+                or "inherits global Crenet Games standards" in s
+                or ".agents/rules/governance/" in s
+                or not s
+            ):
+                continue
+            inside_fence = False
+            inside_legacy = False
+        if (
+            s == "## Studio Governance Standards"
+            or "inherits global Crenet Games standards" in s
+            or ".agents/rules/governance/" in s
+        ):
+            continue
+        out.append(line)
+
+    while out and not out[-1].strip():
+        out.pop()
+
+    if mode == "install":
+        rule_files = sorted(rules_dir.glob("*.md")) if rules_dir.is_dir() else []
+        block = [
+            AGENTS_START,
+            "## Studio Governance Standards",
+            "This project inherits global Crenet Games standards from the `governance` submodule:",
+        ]
+        for rf in rule_files:
+            block.append(f"- @[{rf.stem}](.agents/rules/governance/{rf.name})")
+        block.append(AGENTS_END)
+        if out:
+            out.append("")
+        out.extend(block)
+
+    agents_path.write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
+    return "created" if created else "updated"
+
+
 def disable_asset_provenance(cfg_path: Path) -> None:
     """Set `asset_provenance: false` in the parent repo `.crenet-governance.json` file."""
     data = _read_json_object(cfg_path)
@@ -155,6 +230,7 @@ def disable_asset_provenance(cfg_path: Path) -> None:
         data = {}
     data["asset_provenance"] = False
     cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
 
 
 
@@ -173,8 +249,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_gi.add_argument("mode", choices=["install", "uninstall"])
     p_gi.add_argument("entries", nargs="*")
 
+    p_ag = sub.add_parser("agents-md", help="Sync fenced rule index in AGENTS.md.")
+    p_ag.add_argument("agents_path", type=Path)
+    p_ag.add_argument("mode", choices=["install", "uninstall"])
+    p_ag.add_argument("rules_dir", type=Path)
+
     p_opt = sub.add_parser("opt-out", help="Set asset_provenance=false in .crenet-governance.json.")
     p_opt.add_argument("cfg_path", type=Path)
+
 
     return parser
 
@@ -192,8 +274,16 @@ def main(argv: list[str] | None = None) -> int:
         sync_fenced_gitignore(args.gi_path, args.mode, args.entries)
         return 0
 
+    if args.subcommand == "agents-md":
+        status = sync_fenced_agents_md(args.agents_path, args.mode, args.rules_dir)
+        if status is not None:
+            print(status)
+        return 0
+
     if args.subcommand == "opt-out":
         disable_asset_provenance(args.cfg_path)
+        return 0
+
         return 0
 
     return 1

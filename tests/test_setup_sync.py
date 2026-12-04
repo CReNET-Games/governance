@@ -103,6 +103,40 @@ def test_sync_fenced_gitignore_prunes_legacy_and_uninstalls(tmp_path: Path):
     assert gi.read_text(encoding="utf-8") == "dist/\n"
 
 
+def test_sync_fenced_agents_md_lifecycle(tmp_path: Path):
+    """Handles missing AGENTS.md on uninstall, stub creation, legacy migration, and cleanup."""
+    agents_md = tmp_path / "AGENTS.md"
+    rules_dir = tmp_path / "rules"
+    rules_dir.mkdir()
+    (rules_dir / "code-standards.md").write_text("# Standards\n", encoding="utf-8")
+
+    assert setup_sync.sync_fenced_agents_md(agents_md, "uninstall", rules_dir) is None
+    assert not agents_md.exists()
+
+    assert setup_sync.sync_fenced_agents_md(agents_md, "install", rules_dir) == "created"
+    created_text = agents_md.read_text(encoding="utf-8")
+    assert "- @[code-standards](.agents/rules/governance/code-standards.md)" in created_text
+
+    # Pre-fenced legacy AGENTS.md is upgraded in place without losing custom rules
+    agents_md.write_text(
+        "# Repo Rules\n"
+        "Keep custom instructions.\n"
+        "\n"
+        "## Studio Governance Standards\n"
+        "This project inherits global Crenet Games standards:\n"
+        "- @[old](.agents/rules/governance/old.md)\n",
+        encoding="utf-8",
+    )
+    assert setup_sync.sync_fenced_agents_md(agents_md, "install", rules_dir) == "updated"
+    upgraded = agents_md.read_text(encoding="utf-8")
+    assert "Keep custom instructions." in upgraded
+    assert "@[old]" not in upgraded
+    assert "@[code-standards]" in upgraded
+
+    assert setup_sync.sync_fenced_agents_md(agents_md, "uninstall", rules_dir) == "updated"
+    assert agents_md.read_text(encoding="utf-8") == "# Repo Rules\nKeep custom instructions.\n"
+
+
 def test_disable_asset_provenance_and_cli_dispatch(tmp_path: Path):
     """Creates or merges .crenet-governance.json without dropping unrelated opt-out keys."""
     cfg = tmp_path / ".crenet-governance.json"
