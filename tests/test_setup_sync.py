@@ -1,0 +1,117 @@
+"""Unit tests for scripts/setup_sync.py."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../scripts")))
+
+import setup_sync
+
+
+def test_sync_global_mcp_configs_install_and_uninstall(tmp_path: Path):
+    """Install creates/merges client MCP configs cleanly, skipping absent Claude Code dirs."""
+    home = tmp_path / "home"
+    agy_cfg = home / ".gemini" / "config" / "mcp_config.json"
+    agy_cfg.parent.mkdir(parents=True)
+    agy_cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}}}), encoding="utf-8")
+
+    launcher = "/opt/crenet/scripts/run-mcp.sh"
+    msgs = setup_sync.sync_global_mcp_configs("install", launcher, home)
+    assert len(msgs) == 2
+    assert any("Antigravity" in m for m in msgs)
+    assert any("Cursor" in m for m in msgs)
+    assert not (home / ".claude.json").exists()
+
+    agy_data = json.loads(agy_cfg.read_text(encoding="utf-8"))
+    assert agy_data["mcpServers"]["other"] == {"command": "x"}
+    assert agy_data["mcpServers"]["crenet-governance"] == {"command": launcher, "args": []}
+
+    # Uninstall removes only crenet-governance
+    removed = setup_sync.sync_global_mcp_configs("uninstall", launcher, home)
+    assert len(removed) == 2
+    assert json.loads(agy_cfg.read_text(encoding="utf-8"))["mcpServers"] == {
+        "other": {"command": "x"}
+    }
+
+
+def test_sync_global_mcp_configs_registers_existing_claude_dir(tmp_path: Path):
+    """Claude Code config is written when ~/.claude exists and cleaned on uninstall."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    launcher = "/opt/crenet/scripts/run-mcp.sh"
+
+    msgs = setup_sync.sync_global_mcp_configs("install", launcher, home)
+    assert any("Claude Code" in m for m in msgs)
+    claude_data = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+    assert claude_data["mcpServers"]["crenet-governance"] == {
+        "type": "stdio",
+        "command": launcher,
+        "args": [],
+    }
+
+    setup_sync.sync_global_mcp_configs("uninstall", launcher, home)
+    assert "crenet-governance" not in json.loads(
+        (home / ".claude.json").read_text(encoding="utf-8")
+    )["mcpServers"]
+
+
+def test_sync_global_mcp_configs_rejects_non_object_json(tmp_path: Path):
+    """Malformed non-object MCP config raises TypeError instead of silently overwriting."""
+    home = tmp_path / "home"
+    agy_cfg = home / ".gemini" / "config" / "mcp_config.json"
+    agy_cfg.parent.mkdir(parents=True)
+    agy_cfg.write_text("[]\n", encoding="utf-8")
+
+    with pytest.raises(TypeError, match="Expected JSON object"):
+        setup_sync.sync_global_mcp_configs("install", "/bin/run.sh", home)
+
+
+def test_sync_fenced_gitignore_prunes_legacy_and_uninstalls(tmp_path: Path):
+    """Managed fence replaces legacy governance lines while keeping custom ignores."""
+    gi = tmp_path / ".gitignore"
+    gi.write_text(
+        "dist/\n"
+        ".agents/skills/stale-skill\n"
+        ".claude/skills/stale-skill\n"
+        ".mcp.json\n"
+        ".geminiignore\n"
+        "\n"
+        "# >>> crenet-governance >>>\n"
+        ".agents/rules/governance\n"
+        "# <<< crenet-governance <<<\n",
+        encoding="utf-8",
+    )
+
+    setup_sync.sync_fenced_gitignore(
+        gi, "install", [".agents/rules/governance", ".agents/skills/new-skill"]
+    )
+    installed = gi.read_text(encoding="utf-8")
+    assert "dist/" in installed
+    assert "stale-skill" not in installed
+    assert ".mcp.json" not in installed
+    assert ".geminiignore" not in installed
+    assert installed.count(setup_sync.FENCE_START) == 1
+    assert ".agents/skills/new-skill" in installed
+
+    setup_sync.sync_fenced_gitignore(gi, "uninstall", [])
+    assert gi.read_text(encoding="utf-8") == "dist/\n"
+
+
+def test_disable_asset_provenance_and_cli_dispatch(tmp_path: Path):
+    """Creates or merges .crenet-governance.json without dropping unrelated opt-out keys."""
+    cfg = tmp_path / ".crenet-governance.json"
+    assert setup_sync.main(["opt-out", str(cfg)]) == 0
+    assert json.loads(cfg.read_text(encoding="utf-8")) == {"asset_provenance": False}
+
+    cfg.write_text(json.dumps({"coverage": False}) + "\n", encoding="utf-8")
+    assert setup_sync.main(["opt-out", str(cfg)]) == 0
+    assert json.loads(cfg.read_text(encoding="utf-8")) == {
+        "coverage": False,
+        "asset_provenance": False,
+    }
