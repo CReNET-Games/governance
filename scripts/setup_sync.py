@@ -118,6 +118,7 @@ def sync_fenced_gitignore(gi_path: Path, mode: str, entries: list[str]) -> None:
     lines = gi_path.read_text(encoding="utf-8").splitlines() if gi_path.exists() else []
     out: list[str] = []
     inside_fence = False
+    managed_set = {e.strip() for e in entries if e.strip() and not e.strip().startswith("#")}
 
     for line in lines:
         stripped = line.strip()
@@ -133,6 +134,7 @@ def sync_fenced_gitignore(gi_path: Path, mode: str, entries: list[str]) -> None:
             stripped in LEGACY_GITIGNORE_EXACT
             or stripped.startswith((".agents/skills/", ".claude/skills/"))
             or stripped in AI_IGNORE_SYMLINKS
+            or stripped in managed_set
         ):
             continue
         out.append(line)

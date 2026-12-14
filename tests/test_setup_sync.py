@@ -77,6 +77,7 @@ def test_sync_fenced_gitignore_prunes_legacy_and_uninstalls(tmp_path: Path):
     gi = tmp_path / ".gitignore"
     gi.write_text(
         "dist/\n"
+        "_deps/\n"
         ".agents/skills/stale-skill\n"
         ".claude/skills/stale-skill\n"
         ".mcp.json\n"
@@ -89,10 +90,11 @@ def test_sync_fenced_gitignore_prunes_legacy_and_uninstalls(tmp_path: Path):
     )
 
     setup_sync.sync_fenced_gitignore(
-        gi, "install", [".agents/rules/governance", ".agents/skills/new-skill"]
+        gi, "install", [".agents/rules/governance", ".agents/skills/new-skill", "_deps/"]
     )
     installed = gi.read_text(encoding="utf-8")
     assert "dist/" in installed
+    assert installed.splitlines().count("_deps/") == 1
     assert "stale-skill" not in installed
     assert ".mcp.json" not in installed
     assert ".geminiignore" not in installed

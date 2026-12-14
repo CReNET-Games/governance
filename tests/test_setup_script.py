@@ -128,6 +128,11 @@ def test_setup_script_initialization(mock_parent_workspace: Path):
     assert "*.py[cod]" in ai_text
     assert "coverage.json" in ai_text
     assert "*.sqlite" in ai_text
+    assert "cmake-build-*/" in ai_text
+    assert "_deps/" in ai_text
+    assert "managed_components/" in ai_text
+    assert "dependencies.lock" in ai_text
+    assert "*.elf" in ai_text
     for ignore_link_name in AI_IGNORE_SYMLINKS:
         ignore_link = mock_parent_workspace / ignore_link_name
         assert ignore_link.is_symlink()
@@ -141,6 +146,11 @@ def test_setup_script_initialization(mock_parent_workspace: Path):
     assert ".agents/rules/governance" in gi_content
     assert ".agents/skills/mock-skill" in gi_content
     assert ".agents/skills/atomic-commit-chain" in gi_content
+    assert "cmake-build-*/" in gi_content
+    assert "_deps/" in gi_content
+    assert "managed_components/" in gi_content
+    assert "*.elf" in gi_content
+    assert "dependencies.lock" not in gi_content
     for ignore_link_name in AI_IGNORE_SYMLINKS:
         assert ignore_link_name in gi_content
     assert ".mcp.json" not in gi_content

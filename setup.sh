@@ -188,6 +188,18 @@ if [ "$SCRIPT_DIR" != "$PARENT_DIR" ]; then
     ".agents/rules/governance"
     ".agents/hooks.json"
     ".claude/hooks/check_assets.sh"
+    "# Unambiguous Native / CMake / ESP-IDF / OS Artifacts"
+    "cmake-build-*/"
+    "_deps/"
+    "managed_components/"
+    ".ccache/"
+    "sdkconfig.old"
+    "*.o"
+    "*.obj"
+    "*.a"
+    "*.elf"
+    "*.uf2"
+    ".DS_Store"
   )
 
   for skill_dir in "$SCRIPT_DIR/.agents/skills/"*; do

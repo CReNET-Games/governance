@@ -20,12 +20,19 @@ __pycache__/
 **/.ruff_cache/
 .mypy_cache/
 **/.mypy_cache/
+_deps/
+**/_deps/
+managed_components/
+**/managed_components/
 
 # Build, Bundle & Coverage Outputs
 dist/
 **/dist/
 build/
 **/build/
+cmake-build-*/
+**/cmake-build-*/
+.ccache/
 .next/
 out/
 coverage/
@@ -35,8 +42,18 @@ htmlcov/
 coverage.json
 coverage.xml
 *.js.map
+*.css.map
 *.d.ts.map
 *.tsbuildinfo
+sdkconfig.old
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.elf
+*.uf2
 
 # Lockfiles (high-token noise for AI context indexers)
 package-lock.json
@@ -47,6 +64,8 @@ yarn.lock
 **/yarn.lock
 uv.lock
 **/uv.lock
+dependencies.lock
+**/dependencies.lock
 
 # Binary Archives, Databases, Scratch Captures & Media Blobs
 *.zip
@@ -61,6 +80,7 @@ artifacts/storefront/*
 !artifacts/storefront/README.md
 
 # Secrets & Local State
+.DS_Store
 .env
 .env.*
 !.env.example
