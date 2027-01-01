@@ -308,13 +308,21 @@ def validate_ledger_data(data: Any) -> None:
             )
 
 
-def get_project_config(repo_root: Path) -> dict[str, Any]:
-    """Load optional .crenet-governance.json from repo_root."""
+def get_project_config(
+    repo_root: Path,
+    *,
+    raw_json_override: str | None = None,
+) -> dict[str, Any]:
+    """Load optional .crenet-governance.json from repo_root (or staged/HEAD override)."""
     cfg_path = repo_root / PROJECT_CONFIG_REL_PATH
-    if not cfg_path.exists():
-        return {"asset_provenance": True}
+    if raw_json_override is not None:
+        raw_text = raw_json_override
+    else:
+        if not cfg_path.exists():
+            return {"asset_provenance": True}
+        raw_text = cfg_path.read_text(encoding="utf-8")
     try:
-        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        raw = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise LedgerCorruptError(
             f"Malformed JSON in {cfg_path}: {exc}"
@@ -329,9 +337,13 @@ def get_project_config(repo_root: Path) -> dict[str, Any]:
     return merged
 
 
-def is_asset_provenance_enabled(repo_root: Path) -> bool:
+def is_asset_provenance_enabled(
+    repo_root: Path,
+    *,
+    raw_json_override: str | None = None,
+) -> bool:
     """Return False when a repo explicitly opts out via .crenet-governance.json."""
-    return bool(get_project_config(repo_root)["asset_provenance"])
+    return bool(get_project_config(repo_root, raw_json_override=raw_json_override)["asset_provenance"])
 
 
 def ledger_file_path(repo_root: Path) -> Path:
