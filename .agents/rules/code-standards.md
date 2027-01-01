@@ -14,15 +14,13 @@ description: Guidelines for HTML templates, semantic CSS, TypeScript POJO enums,
 - **Tailwind Setup**: Define semantic classes inside `<style type="text/tailwindcss">` using `@apply`.
 
 ## 3. TypeScript Guidelines
-- **POJO Enums (`as const`)**: With `erasableSyntaxOnly`, standard TS `enum` is prohibited. Use `as const` objects and union types:
+- **POJO Enums (`as const`) — No Bare String-Literal Unions**: With `erasableSyntaxOnly`, standard TS `enum` is prohibited, and **bare string-literal union aliases (`type Role = 'a' | 'b'`) are prohibited** because they erase at runtime with no `Object.values(...)` source of truth. Define a runtime `as const` object and derive the type from it:
   ```typescript
   export const EntityType = { Fighter: 'Fighter', CapitalShip: 'CapitalShip' } as const;
   export type EntityType = typeof EntityType[keyof typeof EntityType];
   ```
-- **Discriminated Unions**: Use raw string literals in interfaces rather than `typeof EntityType.Fighter`:
-  ```typescript
-  export interface Fighter extends Ship { type: 'Fighter'; }
-  ```
+- **Boundary Parsing & Exhaustive `switch` (No `as` Casts)**: Never cast untrusted strings (`raw as EntityType`). Validate external inputs (webhooks, DB rows, JSON) against `Object.values(EntityType)` (failing closed on unknown values) and throw in `switch` `default` (`const _: never = val`).
+- **Discriminated Unions**: Use single literal tags on object interfaces (`export interface Fighter extends Ship { type: 'Fighter'; }`), never standalone multi-literal union aliases.
 
 ## 4. Infrastructure & Workflows
 - **Explicit Naming**: Name resources explicitly to avoid random suffixes.

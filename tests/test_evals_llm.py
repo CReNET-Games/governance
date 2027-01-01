@@ -538,6 +538,14 @@ def test_provider_resolution_priority(
             "Matched prohibited pattern (TypeScript enum)",
             id="matched_forbidden_regex",
         ),
+        pytest.param(
+            "export type Role = 'a' | 'b';",
+            (),
+            (),
+            ((r"\btype\s+[A-Za-z_]\w*\s*=\s*(?:\|\s*)?['\"][^'\"]+['\"]\s*\|", "bare string-literal union type alias"),),
+            "Matched prohibited pattern (bare string-literal union type alias)",
+            id="matched_bare_string_literal_union",
+        ),
     ],
 )
 def test_check_lexical_invariants_cases(
@@ -775,6 +783,7 @@ def test_eval_code_standards_rule_compliance():
         ),
         forbidden_regexes=(
             (r"\benum\s+[A-Za-z_][A-Za-z0-9_]*", "TypeScript `enum` keyword"),
+            (r"\btype\s+[A-Za-z_]\w*\s*=\s*(?:\|\s*)?['\"][^'\"]+['\"]\s*\|", "bare string-literal union type alias"),
         ),
     )
     if violations:
