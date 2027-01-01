@@ -193,6 +193,33 @@ def test_validate_hook_target_and_cli_runner(git_repo: Path, capsys: pytest.Capt
     assert "OK:" in capsys.readouterr().out
 
 
+def test_commit_gate_blocks_new_union_and_diff_scopes_existing_and_renamed_files(git_repo: Path):
+    legacy = git_repo / "src/legacy.ts"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("export type OldUnion = 'a' | 'b';\nexport const x = 1;\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=git_repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "legacy"], cwd=git_repo, check=True, capture_output=True)
+
+    # Touching an unrelated line in legacy.ts passes (diff-scoped)
+    legacy.write_text("export type OldUnion = 'a' | 'b';\nexport const x = 2;\n", encoding="utf-8")
+    subprocess.run(["git", "add", "src/legacy.ts"], cwd=git_repo, check=True, capture_output=True)
+    assert atomic_commit.verify_staged_slice(git_repo, skip_worktree=True)["passed"] is True
+
+    # Renaming legacy.ts via `git mv` with an unrelated 1-line edit also passes
+    subprocess.run(["git", "mv", "src/legacy.ts", "src/renamed.ts"], cwd=git_repo, check=True, capture_output=True)
+    (git_repo / "src/renamed.ts").write_text("export type OldUnion = 'a' | 'b';\nexport const x = 3;\n", encoding="utf-8")
+    subprocess.run(["git", "add", "src/renamed.ts"], cwd=git_repo, check=True, capture_output=True)
+    assert atomic_commit.verify_staged_slice(git_repo, skip_worktree=True)["passed"] is True
+
+    # Adding a brand-new bare string-literal union fails the commit gate
+    new_file = git_repo / "src/new.ts"
+    new_file.write_text("export type Bad = 'x' | 'y';\n", encoding="utf-8")
+    subprocess.run(["git", "add", "src/new.ts"], cwd=git_repo, check=True, capture_output=True)
+    res_fail = atomic_commit.verify_staged_slice(git_repo, skip_worktree=True)
+    assert res_fail["passed"] is False
+    assert any("no-string-literal-union" in e for e in res_fail["errors"])
+
+
 def test_eslint_rule_module_reports_real_tsestree_nodes():
     eslint_mod = REPO_ROOT / "configs" / "eslint.code-standards.mjs"
     script = f"""

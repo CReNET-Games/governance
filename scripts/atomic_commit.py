@@ -33,6 +33,8 @@ from code_chunks import (  # noqa: E402
     parse_line_spec,
     stage_file_lines,
 )
+from code_validations import load_validation_config, validate_staged_file  # noqa: E402
+from harness import compute_changed_lines_map  # noqa: E402
 from commit_sizing import (  # noqa: E402
     DEFAULT_MAX_COMMIT_FILES,
     DEFAULT_MAX_COMMIT_LOGIC_LINES,
@@ -1085,14 +1087,27 @@ def inspect_status(
 # ---------------------------------------------------------------------------
 
 CONFLICT_MARKER_RE = re.compile(r"^(<<<<<<< |=======$|>>>>>>> )", re.MULTILINE)
-IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 
 
 def _load_effective_ledger_for_verify(repo: Path, staged: dict[str, str]):
-    """Load validated v2 ledger data, preferring staged docs/assets_ledger.json when staged."""
+    """Load validated v2 ledger data, preferring staged docs/assets_ledger.json and .crenet-governance.json."""
     import ledger as asset_ledger
 
-    if not asset_ledger.is_asset_provenance_enabled(repo):
+    cfg_override: str | None = None
+    cfg_rel = asset_ledger.PROJECT_CONFIG_REL_PATH
+    if cfg_rel in staged:
+        if staged[cfg_rel] == "D":
+            cfg_override = "{}"
+        else:
+            cfg_override = read_index_blob(repo, cfg_rel)
+    elif file_exists_in_head(repo, cfg_rel):
+        res = run_git(["show", f"HEAD:{cfg_rel}"], repo, check=False)
+        if res.returncode == 0:
+            cfg_override = res.stdout
+    else:
+        cfg_override = "{}"
+
+    if not asset_ledger.is_asset_provenance_enabled(repo, raw_json_override=cfg_override):
         return None
     if asset_ledger.LEDGER_REL_PATH in staged and staged[asset_ledger.LEDGER_REL_PATH] != "D":
         staged_raw = read_index_blob(repo, asset_ledger.LEDGER_REL_PATH)
@@ -1336,6 +1351,15 @@ def verify_staged_slice(
         if tok
     }
 
+    staged_changed_lines_map = compute_changed_lines_map(repo, cached=True) if head_exists else {}
+
+    code_val_config_ok = True
+    try:
+        load_validation_config(repo, staged=staged, strict=True)
+    except ValueError as exc:
+        code_val_config_ok = False
+        errors.append(f"Invalid governance config: {exc}")
+
     # Check 1 & 2: Hygiene + Static Index-vs-Worktree Dependency Isolation
     for rel_path, status_code in sorted(staged.items()):
         if status_code == "D" or (repo / rel_path).is_symlink():
@@ -1361,6 +1385,20 @@ def verify_staged_slice(
         # Check conflict markers
         if CONFLICT_MARKER_RE.search(staged_content):
             errors.append(f"Staged file '{rel_path}' contains leftover merge conflict markers.")
+
+        # Run extendable static code validations (diff-scoped & rename-aware for existing files)
+        if code_val_config_ok and classify_file_role(rel_path, config=sizing_cfg) != "generated":
+            in_head = head_exists and (status_code == "R" or file_exists_in_head(repo, rel_path))
+            override = staged_changed_lines_map.get(rel_path, set()) if in_head else None
+            for violation in validate_staged_file(
+                repo,
+                rel_path,
+                staged_content,
+                exists_in_head=in_head,
+                staged=staged,
+                changed_lines_override=override,
+            ):
+                errors.append(f"Code validation failed: {violation.format_diagnostic()}")
 
         # Verify intra-file syntax and top-level symbol references when partially staged
         if rel_path in unstaged_modified:
