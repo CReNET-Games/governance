@@ -13,14 +13,15 @@ description: Guidelines for HTML templates, semantic CSS, TypeScript POJO enums,
 - **Semantic CSS**: Replace long utility-class lists in HTML with semantic classes (e.g., `.room-card`, `.neon-title`, `.btn-primary`).
 - **Tailwind Setup**: Define semantic classes inside `<style type="text/tailwindcss">` using `@apply`.
 
-## 3. TypeScript Guidelines
-- **POJO Enums (`as const`) — No Bare String-Literal Unions**: With `erasableSyntaxOnly`, standard TS `enum` is prohibited, and **bare string-literal union aliases (`type Role = 'a' | 'b'`) are prohibited** because they erase at runtime with no `Object.values(...)` source of truth. Define a runtime `as const` object and derive the type from it:
+## 3. Enums, Constants & Type Safety
+- **No Magic String Literals**: Never repeat raw strings for modes, events, statuses, roles, or keys; define a `StrEnum` (Python) or `as const` / `Object.freeze` (TS/JS) once and reference it.
+- **POJO Enums (`as const`) — No Bare String-Literal Unions**: With `erasableSyntaxOnly`, standard TS `enum` and **bare string-literal unions (`type Role = 'a' | 'b'`)** are prohibited (erased at runtime). Use:
   ```typescript
   export const EntityType = { Fighter: 'Fighter', CapitalShip: 'CapitalShip' } as const;
   export type EntityType = typeof EntityType[keyof typeof EntityType];
   ```
-- **Boundary Parsing & Exhaustive `switch` (No `as` Casts)**: Never cast untrusted strings (`raw as EntityType`). Validate external inputs (webhooks, DB rows, JSON) against `Object.values(EntityType)` (failing closed on unknown values) and throw in `switch` `default` (`const _: never = val`).
-- **Discriminated Unions**: Use single literal tags on object interfaces (`export interface Fighter extends Ship { type: 'Fighter'; }`), never standalone multi-literal union aliases.
+- **Boundary Parsing & Exhaustive `switch`**: Never cast untrusted strings (`raw as EntityType`). Validate against `Object.values(EntityType)` (fail closed) and throw in `switch` `default` (`const _: never = val`).
+- **Discriminated Unions**: Use single literal tags on interfaces (`type: 'Fighter'`), never standalone literal union aliases.
 
 ## 4. Infrastructure & Workflows
 - **Explicit Naming**: Name resources explicitly to avoid random suffixes.

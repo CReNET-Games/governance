@@ -16,7 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from harness import extract_tool_info, find_repo_root  # noqa: E402, F401
+from harness import SHELL_EXEC_TOOLS, extract_tool_info, find_repo_root  # noqa: E402, F401
 
 SAFE_COMMAND_RE = re.compile(
     r"^(?:"
@@ -44,7 +44,7 @@ def is_benign_shell_command(command: str) -> bool:
 
 def should_fast_skip(tool_name: str, tool_args: dict[str, Any]) -> bool:
     """Skip expensive git/asset scans for benign shell test/read commands."""
-    if tool_name in {"run_command", "Bash"}:
+    if tool_name in SHELL_EXEC_TOOLS:
         cmd = str(
             tool_args.get("CommandLine")
             or tool_args.get("command")
@@ -71,7 +71,7 @@ def extract_prompt_hint(tool_name: str, tool_args: dict[str, Any]) -> str | None
                     snippet = snippet[:277] + "..."
                 return f"{tool_name}.{key}: {snippet}"
 
-    if tool_name in {"run_command", "Bash"}:
+    if tool_name in SHELL_EXEC_TOOLS:
         cmd = str(tool_args.get("CommandLine") or tool_args.get("command") or "").strip()
         if cmd:
             if len(cmd) > 200:

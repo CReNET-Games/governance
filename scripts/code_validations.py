@@ -19,6 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from commit_sizing import classify_file_role  # noqa: E402
 from harness import (  # noqa: E402, F401
+    GitStatus,
     compute_changed_lines_map,
     compute_changed_new_lines_from_diff,
     extract_candidate_file,
@@ -35,6 +36,9 @@ from validators import (  # noqa: E402, F401
     register_validator,
     supported_extensions,
 )
+
+CODE_VALIDATIONS_CONFIG_KEY = "code_validations"
+FILE_ROLE_GENERATED = "generated"
 
 
 def read_source_for_validation(path: Path, rel_path: str, *, strict: bool = False) -> str | None:
@@ -57,9 +61,9 @@ def load_validation_config(
 ) -> tuple[bool, set[str]]:
     """Load `(enabled, disabled_rules)` from `.crenet-governance.json` key `code_validations`."""
     data = load_governance_config(repo_root, staged=staged, strict=strict)
-    if "code_validations" not in data:
+    if CODE_VALIDATIONS_CONFIG_KEY not in data:
         return (True, set())
-    val = data["code_validations"]
+    val = data[CODE_VALIDATIONS_CONFIG_KEY]
     if val is False:
         return (False, set())
     if isinstance(val, dict):
@@ -85,7 +89,7 @@ def validate_file_content(
 ) -> list[CodeViolation]:
     """Run all enabled validators applicable to `rel_path` against `content`."""
     enabled, disabled_rules = load_validation_config(repo_root, staged=staged, strict=strict)
-    if not enabled or classify_file_role(rel_path) == "generated":
+    if not enabled or classify_file_role(rel_path) == FILE_ROLE_GENERATED:
         return []
 
     ext = Path(rel_path).suffix.lower()
@@ -152,7 +156,7 @@ def validate_staged_index(repo_root: Path) -> list[CodeViolation]:
     else:
         ns_res = run_git_cmd(["ls-files", "--cached"], repo_root)
         files = [ln.strip() for ln in ns_res.stdout.splitlines() if ln.strip()]
-        staged_map = {f: "A" for f in files}
+        staged_map = {f: GitStatus.ADDED for f in files}
 
     changed_map = compute_changed_lines_map(repo_root, cached=True) if head_ok else {}
     exts = supported_extensions()
@@ -163,9 +167,9 @@ def validate_staged_index(repo_root: Path) -> list[CodeViolation]:
         blob_res = run_git_cmd(["show", f":{rel_path}"], repo_root)
         if blob_res.returncode != 0:
             continue
-        status_code = staged_map.get(rel_path, "M")
+        status_code = staged_map.get(rel_path, GitStatus.MODIFIED)
         in_head = head_ok and (
-            status_code == "R"
+            status_code == GitStatus.RENAMED
             or run_git_cmd(["cat-file", "-e", f"HEAD:{rel_path}"], repo_root).returncode == 0
         )
         override = changed_map.get(rel_path, set()) if in_head else None

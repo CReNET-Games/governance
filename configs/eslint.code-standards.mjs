@@ -7,10 +7,21 @@
  */
 
 const DECLARATION_RE = /\.d\.[cm]?ts$/i;
+const PLUGIN_NAME = 'crenet-governance';
+const NO_STRING_LITERAL_UNION_RULE_NAME = 'no-string-literal-union';
+const AST_NODE_TYPES = Object.freeze({
+  Literal: 'Literal',
+  TemplateLiteral: 'TemplateLiteral',
+  TSLiteralType: 'TSLiteralType',
+  TSNullKeyword: 'TSNullKeyword',
+  TSParenthesizedType: 'TSParenthesizedType',
+  TSUndefinedKeyword: 'TSUndefinedKeyword',
+  TSUnionType: 'TSUnionType',
+});
 
 function unwrapParens(node) {
   let cur = node;
-  while (cur && cur.type === 'TSParenthesizedType') {
+  while (cur && cur.type === AST_NODE_TYPES.TSParenthesizedType) {
     cur = cur.typeAnnotation;
   }
   return cur;
@@ -19,21 +30,21 @@ function unwrapParens(node) {
 function isStaticStringLiteral(node) {
   let cur = unwrapParens(node);
   if (!cur) return false;
-  if (cur.type === 'TSLiteralType') {
+  if (cur.type === AST_NODE_TYPES.TSLiteralType) {
     cur = cur.literal;
   }
   if (!cur) return false;
-  if (cur.type === 'Literal' && typeof cur.value === 'string') return true;
-  if (cur.type === 'TemplateLiteral' && (!cur.expressions || cur.expressions.length === 0)) return true;
+  if (cur.type === AST_NODE_TYPES.Literal && typeof cur.value === 'string') return true;
+  if (cur.type === AST_NODE_TYPES.TemplateLiteral && (!cur.expressions || cur.expressions.length === 0)) return true;
   return false;
 }
 
 function collectUnionMembers(node, out = []) {
   const cur = unwrapParens(node);
-  if (!cur || cur.type !== 'TSUnionType' || !Array.isArray(cur.types)) return null;
+  if (!cur || cur.type !== AST_NODE_TYPES.TSUnionType || !Array.isArray(cur.types)) return null;
   for (const member of cur.types) {
     const unwrapped = unwrapParens(member);
-    if (unwrapped && unwrapped.type === 'TSUnionType') {
+    if (unwrapped && unwrapped.type === AST_NODE_TYPES.TSUnionType) {
       if (!collectUnionMembers(unwrapped, out)) return null;
     } else {
       out.push(unwrapped);
@@ -90,7 +101,7 @@ export const noStringLiteralUnionRule = {
             stringCount += 1;
           } else if (
             member &&
-            (member.type === 'TSNullKeyword' || member.type === 'TSUndefinedKeyword')
+            (member.type === AST_NODE_TYPES.TSNullKeyword || member.type === AST_NODE_TYPES.TSUndefinedKeyword)
           ) {
             continue;
           } else {
@@ -112,18 +123,18 @@ export const noStringLiteralUnionRule = {
 
 export const crenetGovernancePlugin = {
   rules: {
-    'no-string-literal-union': noStringLiteralUnionRule,
+    [NO_STRING_LITERAL_UNION_RULE_NAME]: noStringLiteralUnionRule,
   },
 };
 
 export const crenetCodeStandardsRules = {
-  'crenet-governance/no-string-literal-union': 'error',
+  [`${PLUGIN_NAME}/${NO_STRING_LITERAL_UNION_RULE_NAME}`]: 'error',
 };
 
 export default [
   {
     plugins: {
-      'crenet-governance': crenetGovernancePlugin,
+      [PLUGIN_NAME]: crenetGovernancePlugin,
     },
     rules: crenetCodeStandardsRules,
   },

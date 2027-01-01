@@ -199,8 +199,12 @@ def test_detect_harness_and_event_matrix(
     expected_harness: str,
     expected_event: str,
 ):
-    assert harness.detect_harness(payload, env=env) == expected_harness
-    assert harness.detect_event(payload) == expected_event
+    detected_harness = harness.detect_harness(payload, env=env)
+    detected_event = harness.detect_event(payload)
+    assert isinstance(detected_harness, harness.Harness)
+    assert isinstance(detected_event, harness.HookEvent)
+    assert detected_harness == expected_harness
+    assert detected_event == expected_event
 
 
 def test_resolve_workspace_root_precedence(git_repo: Path, tmp_path: Path):
@@ -244,15 +248,15 @@ def test_marker_lifecycle_helpers(
     assert not m.exists()  # self-healed
     assert "Failed to load" in capsys.readouterr().err
 
-    harness.save_marker(m, {"code_violations_by_file": {"a.ts": [{"line": 1}]}})
+    harness.save_marker(m, {harness.MARKER_CODE_VIOLATIONS_KEY: {"a.ts": [{"line": 1}]}})
     assert m.exists()
-    assert harness.load_marker(m)["code_violations_by_file"]["a.ts"][0]["line"] == 1
+    assert harness.load_marker(m)[harness.MARKER_CODE_VIOLATIONS_KEY]["a.ts"][0]["line"] == 1
 
     # Empty marker payload unlinks the file
     harness.save_marker(m, {})
     assert not m.exists()
 
-    harness.save_marker(m, {"asset_verify": {"ok": False}})
+    harness.save_marker(m, {harness.MARKER_ASSET_VERIFY_KEY: {"ok": False}})
     assert m.exists()
     harness.clear_marker(m)
     assert not m.exists()

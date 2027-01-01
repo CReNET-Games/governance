@@ -39,13 +39,14 @@ def test_tokenize_ts_templates_plain_and_nested_expressions():
     plain = "`hello\nworld`"
     tokens, _ = ts_lexer.tokenize_ts(plain)
     assert len(tokens) == 1
-    assert tokens[0].kind == "STRING"
+    assert isinstance(tokens[0].kind, ts_lexer.TokenKind)
+    assert tokens[0].kind == ts_lexer.TokenKind.STRING
     assert tokens[0].line == 1 and tokens[0].end_line == 2
 
     nested = "`a ${`inner ${ { k: '}' } } // cmt\n`} /* blk\n*/ b`"
     tokens, _ = ts_lexer.tokenize_ts(nested)
     assert len(tokens) == 1
-    assert tokens[0].kind == "TEMPLATE_EXPR"
+    assert tokens[0].kind == ts_lexer.TokenKind.TEMPLATE_EXPR
     assert tokens[0].line == 1 and tokens[0].end_line == 3
 
 

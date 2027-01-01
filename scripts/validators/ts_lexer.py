@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 import re
+
+SUPPRESS_ALL_RULE = "all"
 
 SUPPRESS_DIRECTIVE_RE = re.compile(
     r"crenet-ignore\s*:\s*([A-Za-z0-9_.\-]+(?:\s*,\s*[A-Za-z0-9_.\-]+)*)"
@@ -14,11 +17,22 @@ REGEX_PREFIX_KEYWORDS = frozenset(
 )
 
 
+class TokenKind(StrEnum):
+    """Lexical token kinds emitted by `tokenize_ts`."""
+
+    IDENT = "IDENT"
+    STRING = "STRING"
+    TEMPLATE_EXPR = "TEMPLATE_EXPR"
+    REGEX = "REGEX"
+    NUMBER = "NUMBER"
+    PUNCT = "PUNCT"
+
+
 @dataclass(frozen=True)
 class Token:
     """Lexical token emitted by `tokenize_ts`."""
 
-    kind: str  # IDENT | STRING | TEMPLATE_EXPR | REGEX | NUMBER | PUNCT
+    kind: TokenKind
     value: str
     line: int
     end_line: int
@@ -34,9 +48,9 @@ def _record_suppressions(comment_text: str, line: int, suppressions: dict[int, s
 def _can_start_regex(prev: Token | None) -> bool:
     if prev is None:
         return True
-    if prev.kind == "PUNCT":
+    if prev.kind == TokenKind.PUNCT:
         return prev.value not in (")", "]", "}")
-    if prev.kind == "IDENT":
+    if prev.kind == TokenKind.IDENT:
         return prev.value in REGEX_PREFIX_KEYWORDS
     return False
 
@@ -190,7 +204,7 @@ def tokenize_ts(content: str) -> tuple[list[Token], dict[int, set[str]]]:
             if closed:
                 while j < n and content[j].isalpha():
                     j += 1
-                tokens.append(Token("REGEX", content[i:j], line, line))
+                tokens.append(Token(TokenKind.REGEX, content[i:j], line, line))
                 i = j
                 continue
 
@@ -198,7 +212,7 @@ def tokenize_ts(content: str) -> tuple[list[Token], dict[int, set[str]]]:
         if ch in ("'", '"'):
             start_line = line
             end_i, line = _skip_quoted(content, i, ch, line)
-            tokens.append(Token("STRING", content[i + 1 : end_i - 1], start_line, line))
+            tokens.append(Token(TokenKind.STRING, content[i + 1 : end_i - 1], start_line, line))
             i = end_i
             continue
 
@@ -206,7 +220,7 @@ def tokenize_ts(content: str) -> tuple[list[Token], dict[int, set[str]]]:
         if ch == "`":
             start_line = line
             end_i, line, has_expr = _skip_template(content, i, line)
-            kind = "TEMPLATE_EXPR" if has_expr else "STRING"
+            kind = TokenKind.TEMPLATE_EXPR if has_expr else TokenKind.STRING
             tokens.append(Token(kind, content[i + 1 : end_i - 1], start_line, line))
             i = end_i
             continue
@@ -217,7 +231,7 @@ def tokenize_ts(content: str) -> tuple[list[Token], dict[int, set[str]]]:
             i += 1
             while i < n and (content[i].isalnum() or content[i] in ("_", "$")):
                 i += 1
-            tokens.append(Token("IDENT", content[start:i], line, line))
+            tokens.append(Token(TokenKind.IDENT, content[start:i], line, line))
             continue
 
         # Number
@@ -226,16 +240,16 @@ def tokenize_ts(content: str) -> tuple[list[Token], dict[int, set[str]]]:
             i += 1
             while i < n and (content[i].isalnum() or content[i] in (".", "_")):
                 i += 1
-            tokens.append(Token("NUMBER", content[start:i], line, line))
+            tokens.append(Token(TokenKind.NUMBER, content[start:i], line, line))
             continue
 
         # Multi-character punctuation (`=>`, `?.`)
         if i + 1 < n and content[i : i + 2] in ("=>", "?."):
-            tokens.append(Token("PUNCT", content[i : i + 2], line, line))
+            tokens.append(Token(TokenKind.PUNCT, content[i : i + 2], line, line))
             i += 2
             continue
 
-        tokens.append(Token("PUNCT", ch, line, line))
+        tokens.append(Token(TokenKind.PUNCT, ch, line, line))
         i += 1
 
     return tokens, suppressions
@@ -247,9 +261,9 @@ def skip_balanced(tokens: list[Token], idx: int, open_ch: str, close_ch: str) ->
     n = len(tokens)
     while idx < n:
         tok = tokens[idx]
-        if tok.kind == "PUNCT" and tok.value == open_ch:
+        if tok.kind == TokenKind.PUNCT and tok.value == open_ch:
             depth += 1
-        elif tok.kind == "PUNCT" and tok.value == close_ch:
+        elif tok.kind == TokenKind.PUNCT and tok.value == close_ch:
             depth -= 1
             if depth == 0:
                 return idx + 1
@@ -273,10 +287,10 @@ def is_suppressed(
     prev_ln = start_line - 1
     if prev_ln >= 1 and (code_lines is None or prev_ln not in code_lines):
         rules = suppressions.get(prev_ln)
-        if rules and ("all" in rules or rule_id in rules):
+        if rules and (SUPPRESS_ALL_RULE in rules or rule_id in rules):
             return True
     for ln in range(start_line, end_line + 1):
         rules = suppressions.get(ln)
-        if rules and ("all" in rules or rule_id in rules):
+        if rules and (SUPPRESS_ALL_RULE in rules or rule_id in rules):
             return True
     return False

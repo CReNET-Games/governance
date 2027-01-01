@@ -6,6 +6,7 @@ and `ledger.py` so every governance entrypoint shares a single source of truth.
 
 from __future__ import annotations
 
+from enum import StrEnum
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,59 @@ from typing import Any, Mapping
 
 GOVERNANCE_CONFIG_REL_PATH = ".crenet-governance.json"
 DEFAULT_MARKER_PREFIX = "crenet-governance-hook"
+CLAUDE_PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
+STOP_REASON_NO_TOOL_CALL = "NO_TOOL_CALL"
+
+MARKER_CODE_VIOLATIONS_KEY = "code_violations_by_file"
+MARKER_ASSET_VERIFY_KEY = "asset_verify"
+MARKER_ASSET_CORRUPT_KEY = "asset_corrupt_error"
+MARKER_PROMPT_HINT_KEY = "prompt_hint"
+
+
+class Harness(StrEnum):
+    """Supported agent harnesses invoking governance hooks."""
+
+    ANTIGRAVITY = "antigravity"
+    CLAUDE = "claude"
+    CURSOR = "cursor"
+
+
+class HookEvent(StrEnum):
+    """Normalized lifecycle events across supported harnesses."""
+
+    POST_TOOL_USE = "post_tool_use"
+    POST_INVOCATION = "post_invocation"
+    STOP = "stop"
+    UNKNOWN = "unknown"
+
+
+CLI_HOOK_EVENTS: tuple[HookEvent, ...] = (
+    HookEvent.POST_TOOL_USE,
+    HookEvent.POST_INVOCATION,
+    HookEvent.STOP,
+)
+
+
+class HookDecision(StrEnum):
+    """Normalized decision values emitted by governance hooks."""
+
+    ALLOW = "allow"
+    BLOCK = "block"
+    CONTINUE = "continue"
+
+
+class GitStatus(StrEnum):
+    """Single/double-character git status codes used by governance checks."""
+
+    ADDED = "A"
+    COPIED = "C"
+    DELETED = "D"
+    MODIFIED = "M"
+    RENAMED = "R"
+    UNTRACKED = "??"
+
+
+SHELL_EXEC_TOOLS = frozenset({"run_command", "Bash"})
 
 CODE_EDIT_TOOLS = frozenset(
     {
@@ -93,7 +147,7 @@ def load_governance_config(
     source_label = GOVERNANCE_CONFIG_REL_PATH
     if staged is not None:
         if GOVERNANCE_CONFIG_REL_PATH in staged:
-            if staged[GOVERNANCE_CONFIG_REL_PATH] == "D":
+            if staged[GOVERNANCE_CONFIG_REL_PATH] == GitStatus.DELETED:
                 return {}
             source_label = f":{GOVERNANCE_CONFIG_REL_PATH}"
             res = run_git_cmd(["show", source_label], repo_root)
@@ -220,11 +274,11 @@ def read_stdin_payload() -> dict[str, Any]:
     return data
 
 
-def detect_harness(payload: dict[str, Any], env: Mapping[str, str] | None = None) -> str:
+def detect_harness(payload: dict[str, Any], env: Mapping[str, str] | None = None) -> Harness:
     """Detect calling agent harness (`antigravity`, `claude`, or `cursor`)."""
     environ = env if env is not None else os.environ
     if "workspace_roots" in payload or "cursor_version" in payload:
-        return "cursor"
+        return Harness.CURSOR
     if any(
         key in payload
         for key in (
@@ -237,7 +291,7 @@ def detect_harness(payload: dict[str, Any], env: Mapping[str, str] | None = None
             "transcriptPath",
         )
     ):
-        return "antigravity"
+        return Harness.ANTIGRAVITY
     if (
         any(
             key in payload
@@ -250,32 +304,32 @@ def detect_harness(payload: dict[str, Any], env: Mapping[str, str] | None = None
                 "transcript_path",
             )
         )
-        or bool(environ.get("CLAUDE_PROJECT_DIR"))
+        or bool(environ.get(CLAUDE_PROJECT_DIR_ENV))
     ):
-        return "claude"
-    return "antigravity"
+        return Harness.CLAUDE
+    return Harness.ANTIGRAVITY
 
 
-def detect_event(payload: dict[str, Any]) -> str:
+def detect_event(payload: dict[str, Any]) -> HookEvent:
     """Detect normalized lifecycle event (`post_tool_use`, `post_invocation`, `stop`, or `unknown`)."""
     raw_event = payload.get("hookEventName") or payload.get("hook_event_name")
     if isinstance(raw_event, str) and raw_event.strip():
         norm = re.sub(r"[^a-z]", "", raw_event.strip().lower())
         if norm == "posttooluse":
-            return "post_tool_use"
+            return HookEvent.POST_TOOL_USE
         if norm == "postinvocation":
-            return "post_invocation"
+            return HookEvent.POST_INVOCATION
         if norm == "stop":
-            return "stop"
+            return HookEvent.STOP
     if any(key in payload for key in ("toolCall", "tool_call", "tool_name", "toolName")):
-        return "post_tool_use"
+        return HookEvent.POST_TOOL_USE
     if "invocationNum" in payload:
-        return "post_invocation"
+        return HookEvent.POST_INVOCATION
     if any(key in payload for key in ("terminationReason", "stop_hook_active", "continuationActive")):
-        return "stop"
+        return HookEvent.STOP
     if "session_id" in payload and "transcript_path" in payload:
-        return "stop"
-    return "unknown"
+        return HookEvent.STOP
+    return HookEvent.UNKNOWN
 
 
 def resolve_workspace_root(payload: dict[str, Any], env: Mapping[str, str] | None = None) -> Path:
@@ -292,7 +346,7 @@ def resolve_workspace_root(payload: dict[str, Any], env: Mapping[str, str] | Non
         p = Path(cwd_val)
         if p.exists():
             return find_repo_root(p)
-    claude_dir = environ.get("CLAUDE_PROJECT_DIR")
+    claude_dir = environ.get(CLAUDE_PROJECT_DIR_ENV)
     if claude_dir:
         p = Path(claude_dir)
         if p.exists():
@@ -366,8 +420,8 @@ def load_marker(marker: Path) -> dict[str, Any]:
 
 def save_marker(marker: Path, data: dict[str, Any]) -> None:
     """Persist marker dict safely (unlinking when empty), warning on I/O failure."""
-    has_code = bool(data.get("code_violations_by_file"))
-    has_asset = bool(data.get("asset_verify") or data.get("asset_corrupt_error"))
+    has_code = bool(data.get(MARKER_CODE_VIOLATIONS_KEY))
+    has_asset = bool(data.get(MARKER_ASSET_VERIFY_KEY) or data.get(MARKER_ASSET_CORRUPT_KEY))
     try:
         if has_code or has_asset:
             marker.write_text(json.dumps(data), encoding="utf-8")
