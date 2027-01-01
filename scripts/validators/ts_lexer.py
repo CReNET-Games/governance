@@ -15,6 +15,8 @@ SUPPRESS_DIRECTIVE_RE = re.compile(
 REGEX_PREFIX_KEYWORDS = frozenset(
     {"return", "throw", "case", "typeof", "void", "delete", "in", "of", "instanceof", "yield", "await"}
 )
+NON_REGEX_PRECEDING_PUNCTS = frozenset({")", "]", "}"})
+MULTI_CHAR_PUNCTS = frozenset({"=>", "?."})
 
 
 class TokenKind(StrEnum):
@@ -49,7 +51,7 @@ def _can_start_regex(prev: Token | None) -> bool:
     if prev is None:
         return True
     if prev.kind == TokenKind.PUNCT:
-        return prev.value not in (")", "]", "}")
+        return prev.value not in NON_REGEX_PRECEDING_PUNCTS
     if prev.kind == TokenKind.IDENT:
         return prev.value in REGEX_PREFIX_KEYWORDS
     return False
@@ -244,7 +246,7 @@ def tokenize_ts(content: str) -> tuple[list[Token], dict[int, set[str]]]:
             continue
 
         # Multi-character punctuation (`=>`, `?.`)
-        if i + 1 < n and content[i : i + 2] in ("=>", "?."):
+        if i + 1 < n and content[i : i + 2] in MULTI_CHAR_PUNCTS:
             tokens.append(Token(TokenKind.PUNCT, content[i : i + 2], line, line))
             i += 2
             continue

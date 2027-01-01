@@ -20,11 +20,109 @@ GOVERNANCE_CONFIG_REL_PATH = ".crenet-governance.json"
 DEFAULT_MARKER_PREFIX = "crenet-governance-hook"
 CLAUDE_PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
 STOP_REASON_NO_TOOL_CALL = "NO_TOOL_CALL"
+GIT_DIR_NAME = ".git"
+ASSETS_LEDGER_REL_PATH = Path("docs") / "assets_ledger.json"
+DEFAULT_CONVERSATION_ID = "default"
+DEFAULT_USER_TAG = "user"
+USER_ENV_KEYS = ("USERNAME", "USER")
 
 MARKER_CODE_VIOLATIONS_KEY = "code_violations_by_file"
 MARKER_ASSET_VERIFY_KEY = "asset_verify"
 MARKER_ASSET_CORRUPT_KEY = "asset_corrupt_error"
 MARKER_PROMPT_HINT_KEY = "prompt_hint"
+
+
+class WarnContext(StrEnum):
+    """Context prefixes emitted by `warn_stderr`."""
+
+    CONFIG = "config"
+    STDIN = "stdin"
+    MARKER = "marker"
+    CODE_VALIDATIONS = "code_validations"
+
+
+class PayloadKey(StrEnum):
+    """Normalized and wire-format hook payload field names across harnesses."""
+
+    ARGS = "args"
+    ARGUMENTS = "arguments"
+    ARTIFACT_DIR = "artifactDirectoryPath"
+    CONTINUATION_ACTIVE = "continuationActive"
+    CONVERSATION_ID = "conversationId"
+    CONVERSATION_ID_SNAKE = "conversation_id"
+    CURSOR_VERSION = "cursor_version"
+    CWD = "cwd"
+    ERROR = "error"
+    HOOK_EVENT_NAME = "hookEventName"
+    HOOK_EVENT_NAME_SNAKE = "hook_event_name"
+    INVOCATION_NUM = "invocationNum"
+    NAME = "name"
+    RAW = "raw"
+    SESSION_ID = "session_id"
+    STOP_HOOK_ACTIVE = "stop_hook_active"
+    TERMINATION_REASON = "terminationReason"
+    TOOL_CALL = "toolCall"
+    TOOL_CALL_SNAKE = "tool_call"
+    TOOL_INPUT = "tool_input"
+    TOOL_NAME = "toolName"
+    TOOL_NAME_SNAKE = "tool_name"
+    TRANSCRIPT_PATH = "transcriptPath"
+    TRANSCRIPT_PATH_SNAKE = "transcript_path"
+    WORKSPACE_PATHS = "workspacePaths"
+    WORKSPACE_PATHS_SNAKE = "workspace_paths"
+    WORKSPACE_ROOTS = "workspace_roots"
+
+
+class HookResponseKey(StrEnum):
+    """JSON response field names returned by lifecycle hooks."""
+
+    DECISION = "decision"
+    REASON = "reason"
+    FOLLOWUP_MESSAGE = "followup_message"
+    INJECT_STEPS = "injectSteps"
+    SYSTEM_MESSAGE = "systemMessage"
+
+
+CURSOR_SIGNATURE_KEYS = (PayloadKey.WORKSPACE_ROOTS, PayloadKey.CURSOR_VERSION)
+ANTIGRAVITY_SIGNATURE_KEYS = (
+    PayloadKey.HOOK_EVENT_NAME,
+    PayloadKey.WORKSPACE_PATHS,
+    PayloadKey.TOOL_CALL,
+    PayloadKey.CONTINUATION_ACTIVE,
+    PayloadKey.TERMINATION_REASON,
+    PayloadKey.ARTIFACT_DIR,
+    PayloadKey.TRANSCRIPT_PATH,
+)
+CLAUDE_SIGNATURE_KEYS = (
+    PayloadKey.HOOK_EVENT_NAME_SNAKE,
+    PayloadKey.TOOL_NAME_SNAKE,
+    PayloadKey.TOOL_INPUT,
+    PayloadKey.STOP_HOOK_ACTIVE,
+    PayloadKey.SESSION_ID,
+    PayloadKey.TRANSCRIPT_PATH_SNAKE,
+)
+EVENT_NAME_KEYS = (PayloadKey.HOOK_EVENT_NAME, PayloadKey.HOOK_EVENT_NAME_SNAKE)
+TOOL_CALL_KEYS = (PayloadKey.TOOL_CALL, PayloadKey.TOOL_CALL_SNAKE)
+TOOL_NAME_KEYS = (PayloadKey.TOOL_NAME_SNAKE, PayloadKey.TOOL_NAME)
+NESTED_TOOL_NAME_KEYS = (PayloadKey.NAME, PayloadKey.TOOL_NAME)
+NESTED_TOOL_ARGS_KEYS = (PayloadKey.ARGS, PayloadKey.ARGUMENTS)
+TOP_TOOL_ARGS_KEYS = (PayloadKey.TOOL_INPUT, PayloadKey.ARGS)
+TOOL_PRESENCE_KEYS = (*TOOL_CALL_KEYS, *TOOL_NAME_KEYS)
+STOP_SIGNAL_KEYS = (
+    PayloadKey.TERMINATION_REASON,
+    PayloadKey.STOP_HOOK_ACTIVE,
+    PayloadKey.CONTINUATION_ACTIVE,
+)
+WORKSPACE_LIST_KEYS = (
+    PayloadKey.WORKSPACE_PATHS,
+    PayloadKey.WORKSPACE_PATHS_SNAKE,
+    PayloadKey.WORKSPACE_ROOTS,
+)
+CONVERSATION_ID_KEYS = (
+    PayloadKey.CONVERSATION_ID,
+    PayloadKey.CONVERSATION_ID_SNAKE,
+    PayloadKey.SESSION_ID,
+)
 
 
 class Harness(StrEnum):
@@ -102,11 +200,18 @@ DIFF_FILE_HEADER_RE = re.compile(r"^\+\+\+ b/(.+)$")
 DIFF_HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
+NORMALIZED_EVENT_MAP: dict[str, HookEvent] = {
+    "posttooluse": HookEvent.POST_TOOL_USE,
+    "postinvocation": HookEvent.POST_INVOCATION,
+    "stop": HookEvent.STOP,
+}
+
+
 def find_repo_root(start_dir: Path | None = None) -> Path:
     """Resolve the repository root (containing `.git` or `docs/assets_ledger.json`)."""
     cur = (start_dir or Path.cwd()).resolve()
     for candidate in (cur, *cur.parents):
-        if (candidate / ".git").exists() or (candidate / "docs" / "assets_ledger.json").exists():
+        if (candidate / GIT_DIR_NAME).exists() or (candidate / ASSETS_LEDGER_REL_PATH).exists():
             return candidate
     return cur
 
@@ -167,7 +272,7 @@ def load_governance_config(
                 msg = f"Failed to read {source_label}: {exc}"
                 if strict:
                     raise ValueError(msg) from exc
-                warn_stderr("config", msg)
+                warn_stderr(WarnContext.CONFIG, msg)
                 return {}
 
     if not raw_text:
@@ -178,13 +283,13 @@ def load_governance_config(
         msg = f"Invalid JSON in {source_label}: {exc}"
         if strict:
             raise ValueError(msg) from exc
-        warn_stderr("config", msg)
+        warn_stderr(WarnContext.CONFIG, msg)
         return {}
     if not isinstance(data, dict):
         msg = f"Expected JSON object in {source_label}, got {type(data).__name__}"
         if strict:
             raise ValueError(msg)
-        warn_stderr("config", msg)
+        warn_stderr(WarnContext.CONFIG, msg)
         return {}
     return data
 
@@ -259,17 +364,17 @@ def read_stdin_payload() -> dict[str, Any]:
     try:
         raw = sys.stdin.read().strip()
     except OSError as exc:
-        warn_stderr("stdin", f"Failed to read hook payload: {exc}")
+        warn_stderr(WarnContext.STDIN, f"Failed to read hook payload: {exc}")
         return {}
     if not raw:
         return {}
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        warn_stderr("stdin", f"Invalid JSON hook payload: {exc}")
+        warn_stderr(WarnContext.STDIN, f"Invalid JSON hook payload: {exc}")
         return {}
     if not isinstance(data, dict):
-        warn_stderr("stdin", f"Expected JSON object hook payload, got {type(data).__name__}")
+        warn_stderr(WarnContext.STDIN, f"Expected JSON object hook payload, got {type(data).__name__}")
         return {}
     return data
 
@@ -277,57 +382,29 @@ def read_stdin_payload() -> dict[str, Any]:
 def detect_harness(payload: dict[str, Any], env: Mapping[str, str] | None = None) -> Harness:
     """Detect calling agent harness (`antigravity`, `claude`, or `cursor`)."""
     environ = env if env is not None else os.environ
-    if "workspace_roots" in payload or "cursor_version" in payload:
+    if any(key in payload for key in CURSOR_SIGNATURE_KEYS):
         return Harness.CURSOR
-    if any(
-        key in payload
-        for key in (
-            "hookEventName",
-            "workspacePaths",
-            "toolCall",
-            "continuationActive",
-            "terminationReason",
-            "artifactDirectoryPath",
-            "transcriptPath",
-        )
-    ):
+    if any(key in payload for key in ANTIGRAVITY_SIGNATURE_KEYS):
         return Harness.ANTIGRAVITY
-    if (
-        any(
-            key in payload
-            for key in (
-                "hook_event_name",
-                "tool_name",
-                "tool_input",
-                "stop_hook_active",
-                "session_id",
-                "transcript_path",
-            )
-        )
-        or bool(environ.get(CLAUDE_PROJECT_DIR_ENV))
-    ):
+    if any(key in payload for key in CLAUDE_SIGNATURE_KEYS) or bool(environ.get(CLAUDE_PROJECT_DIR_ENV)):
         return Harness.CLAUDE
     return Harness.ANTIGRAVITY
 
 
 def detect_event(payload: dict[str, Any]) -> HookEvent:
     """Detect normalized lifecycle event (`post_tool_use`, `post_invocation`, `stop`, or `unknown`)."""
-    raw_event = payload.get("hookEventName") or payload.get("hook_event_name")
+    raw_event = next((payload.get(k) for k in EVENT_NAME_KEYS if payload.get(k)), None)
     if isinstance(raw_event, str) and raw_event.strip():
         norm = re.sub(r"[^a-z]", "", raw_event.strip().lower())
-        if norm == "posttooluse":
-            return HookEvent.POST_TOOL_USE
-        if norm == "postinvocation":
-            return HookEvent.POST_INVOCATION
-        if norm == "stop":
-            return HookEvent.STOP
-    if any(key in payload for key in ("toolCall", "tool_call", "tool_name", "toolName")):
+        if norm in NORMALIZED_EVENT_MAP:
+            return NORMALIZED_EVENT_MAP[norm]
+    if any(key in payload for key in TOOL_PRESENCE_KEYS):
         return HookEvent.POST_TOOL_USE
-    if "invocationNum" in payload:
+    if PayloadKey.INVOCATION_NUM in payload:
         return HookEvent.POST_INVOCATION
-    if any(key in payload for key in ("terminationReason", "stop_hook_active", "continuationActive")):
+    if any(key in payload for key in STOP_SIGNAL_KEYS):
         return HookEvent.STOP
-    if "session_id" in payload and "transcript_path" in payload:
+    if PayloadKey.SESSION_ID in payload and PayloadKey.TRANSCRIPT_PATH_SNAKE in payload:
         return HookEvent.STOP
     return HookEvent.UNKNOWN
 
@@ -335,13 +412,13 @@ def detect_event(payload: dict[str, Any]) -> HookEvent:
 def resolve_workspace_root(payload: dict[str, Any], env: Mapping[str, str] | None = None) -> Path:
     """Resolve the active workspace repository root from payload fields or environment."""
     environ = env if env is not None else os.environ
-    for key in ("workspacePaths", "workspace_paths", "workspace_roots"):
+    for key in WORKSPACE_LIST_KEYS:
         paths = payload.get(key)
         if isinstance(paths, list) and paths and isinstance(paths[0], str):
             p = Path(paths[0])
             if p.exists():
                 return find_repo_root(p)
-    cwd_val = payload.get("cwd")
+    cwd_val = payload.get(PayloadKey.CWD)
     if isinstance(cwd_val, str) and cwd_val:
         p = Path(cwd_val)
         if p.exists():
@@ -356,19 +433,19 @@ def resolve_workspace_root(payload: dict[str, Any], env: Mapping[str, str] | Non
 
 def extract_tool_info(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Extract normalized `(tool_name, args_dict)` from Antigravity, Cursor, or Claude payloads."""
-    tool_call = payload.get("toolCall") or payload.get("tool_call")
+    tool_call = next((payload.get(k) for k in TOOL_CALL_KEYS if payload.get(k)), None)
     if isinstance(tool_call, dict):
-        name = str(tool_call.get("name") or tool_call.get("toolName") or "")
-        args = tool_call.get("args") or tool_call.get("arguments") or {}
+        name = str(next((tool_call.get(k) for k in NESTED_TOOL_NAME_KEYS if tool_call.get(k)), "") or "")
+        args = next((tool_call.get(k) for k in NESTED_TOOL_ARGS_KEYS if tool_call.get(k)), None) or {}
         if isinstance(args, str):
             try:
                 args = json.loads(args)
             except json.JSONDecodeError:
-                args = {"raw": args}
+                args = {PayloadKey.RAW: args}
         return name, args if isinstance(args, dict) else {}
 
-    name = str(payload.get("tool_name") or payload.get("toolName") or "")
-    args = payload.get("tool_input") or payload.get("args") or {}
+    name = str(next((payload.get(k) for k in TOOL_NAME_KEYS if payload.get(k)), "") or "")
+    args = next((payload.get(k) for k in TOP_TOOL_ARGS_KEYS if payload.get(k)), None) or {}
     return name, args if isinstance(args, dict) else {}
 
 
@@ -385,19 +462,16 @@ def extract_candidate_file(payload: dict[str, Any]) -> str | None:
 def _uid_tag() -> str:
     if hasattr(os, "getuid"):
         return str(os.getuid())
-    raw = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
-    return re.sub(r"[^A-Za-z0-9._-]", "_", raw)[:32] or "user"
+    raw = next((os.environ.get(k) for k in USER_ENV_KEYS if os.environ.get(k)), DEFAULT_USER_TAG)
+    return re.sub(r"[^A-Za-z0-9._-]", "_", raw)[:32] or DEFAULT_USER_TAG
 
 
 def marker_path(payload: dict[str, Any], prefix: str = DEFAULT_MARKER_PREFIX) -> Path:
     """Return portable, UID-scoped temp marker path for a conversation."""
     conv_id = str(
-        payload.get("conversationId")
-        or payload.get("conversation_id")
-        or payload.get("session_id")
-        or "default"
+        next((payload.get(k) for k in CONVERSATION_ID_KEYS if payload.get(k)), DEFAULT_CONVERSATION_ID)
     )
-    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", conv_id)[:80] or "default"
+    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", conv_id)[:80] or DEFAULT_CONVERSATION_ID
     return Path(tempfile.gettempdir()) / f"{prefix}-{_uid_tag()}-{safe_id}.json"
 
 
@@ -408,11 +482,11 @@ def load_marker(marker: Path) -> dict[str, Any]:
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        warn_stderr("marker", f"Failed to load {marker.name}: {exc}")
+        warn_stderr(WarnContext.MARKER, f"Failed to load {marker.name}: {exc}")
         clear_marker(marker)
         return {}
     if not isinstance(data, dict):
-        warn_stderr("marker", f"Expected JSON object in {marker.name}, got {type(data).__name__}")
+        warn_stderr(WarnContext.MARKER, f"Expected JSON object in {marker.name}, got {type(data).__name__}")
         clear_marker(marker)
         return {}
     return data
@@ -428,7 +502,7 @@ def save_marker(marker: Path, data: dict[str, Any]) -> None:
         else:
             marker.unlink(missing_ok=True)
     except OSError as exc:
-        warn_stderr("marker", f"Failed to save {marker.name}: {exc}")
+        warn_stderr(WarnContext.MARKER, f"Failed to save {marker.name}: {exc}")
 
 
 def clear_marker(marker: Path) -> None:
@@ -436,4 +510,4 @@ def clear_marker(marker: Path) -> None:
     try:
         marker.unlink(missing_ok=True)
     except OSError as exc:
-        warn_stderr("marker", f"Failed to remove {marker.name}: {exc}")
+        warn_stderr(WarnContext.MARKER, f"Failed to remove {marker.name}: {exc}")

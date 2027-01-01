@@ -10,13 +10,25 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import sys
-from typing import Any
+from typing import Any, Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from harness import SHELL_EXEC_TOOLS, extract_tool_info, find_repo_root  # noqa: E402, F401
+
+SHELL_COMMAND_ARG_KEYS = ("CommandLine", "command", "cmd")
+NESTED_ARGUMENTS_KEY = "Arguments"
+PROMPT_HINT_ARG_KEYS = ("prompt", "Prompt", "brief", "Message", "description", "query")
+
+VERIFY_OK_KEY = "ok"
+VERIFY_UNLOGGED_KEY = "unlogged"
+VERIFY_ORPHANS_KEY = "orphan_entries"
+VERIFY_CANDIDATES_KEY = "graduation_candidates"
+CANDIDATE_LEDGER_PATHS_KEY = "matching_ledger_paths"
+CANDIDATE_UNLOGGED_PATH_KEY = "unlogged_path"
+AUDIT_REQUIRED_TAG = "[ASSET PROVENANCE AUDIT REQUIRED]"
 
 SAFE_COMMAND_RE = re.compile(
     r"^(?:"
@@ -32,6 +44,15 @@ SAFE_COMMAND_RE = re.compile(
 SHELL_CHAIN_CHARS = ("&&", "||", ";", "|", ">", ">>", "`", "$(", "\n")
 
 
+def _extract_shell_command(tool_args: Mapping[str, Any]) -> str:
+    """Return the first non-empty shell command argument string from `tool_args`."""
+    for key in SHELL_COMMAND_ARG_KEYS:
+        val = tool_args.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    return ""
+
+
 def is_benign_shell_command(command: str) -> bool:
     """Return True if a single shell command is clearly read-only / test / lint."""
     stripped = command.strip()
@@ -45,25 +66,19 @@ def is_benign_shell_command(command: str) -> bool:
 def should_fast_skip(tool_name: str, tool_args: dict[str, Any]) -> bool:
     """Skip expensive git/asset scans for benign shell test/read commands."""
     if tool_name in SHELL_EXEC_TOOLS:
-        cmd = str(
-            tool_args.get("CommandLine")
-            or tool_args.get("command")
-            or tool_args.get("cmd")
-            or ""
-        )
-        return is_benign_shell_command(cmd)
+        return is_benign_shell_command(_extract_shell_command(tool_args))
     return False
 
 
 def extract_prompt_hint(tool_name: str, tool_args: dict[str, Any]) -> str | None:
     """Capture any prompt, subagent brief, or media-generation command snippet."""
-    nested = tool_args.get("Arguments")
+    nested = tool_args.get(NESTED_ARGUMENTS_KEY)
     search_dicts = [tool_args]
     if isinstance(nested, dict):
         search_dicts.append(nested)
 
     for mapping in search_dicts:
-        for key in ("prompt", "Prompt", "brief", "Message", "description", "query"):
+        for key in PROMPT_HINT_ARG_KEYS:
             val = mapping.get(key)
             if isinstance(val, str) and val.strip():
                 snippet = val.strip().replace("\n", " ")
@@ -72,7 +87,7 @@ def extract_prompt_hint(tool_name: str, tool_args: dict[str, Any]) -> str | None
                 return f"{tool_name}.{key}: {snippet}"
 
     if tool_name in SHELL_EXEC_TOOLS:
-        cmd = str(tool_args.get("CommandLine") or tool_args.get("command") or "").strip()
+        cmd = _extract_shell_command(tool_args).strip()
         if cmd:
             if len(cmd) > 200:
                 cmd = cmd[:197] + "..."
@@ -86,11 +101,11 @@ def format_violation_message(
     prompt_hint: str | None = None,
 ) -> str:
     """Build concise, actionable guidance referencing MCP tools and graduation moves."""
-    parts: list[str] = ["[ASSET PROVENANCE AUDIT REQUIRED]"]
+    parts: list[str] = [AUDIT_REQUIRED_TAG]
 
-    unlogged = verify.get("unlogged", [])
-    orphans = verify.get("orphan_entries", [])
-    candidates = verify.get("graduation_candidates", [])
+    unlogged = verify.get(VERIFY_UNLOGGED_KEY, [])
+    orphans = verify.get(VERIFY_ORPHANS_KEY, [])
+    candidates = verify.get(VERIFY_CANDIDATES_KEY, [])
 
     if unlogged:
         preview = ", ".join(f"`{p}`" for p in unlogged[:8])
@@ -105,8 +120,8 @@ def format_violation_message(
     if candidates:
         cand_strs = []
         for c in candidates[:4]:
-            matches = ", ".join(c["matching_ledger_paths"])
-            cand_strs.append(f"`{matches}` -> `{c['unlogged_path']}`")
+            matches = ", ".join(c[CANDIDATE_LEDGER_PATHS_KEY])
+            cand_strs.append(f"`{matches}` -> `{c[CANDIDATE_UNLOGGED_PATH_KEY]}`")
         parts.append(
             "Matching SHA-256 graduation/move candidates detected: "
             + "; ".join(cand_strs)

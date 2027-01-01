@@ -20,6 +20,8 @@ if str(SCRIPT_DIR) not in sys.path:
 from commit_sizing import classify_file_role  # noqa: E402
 from harness import (  # noqa: E402, F401
     GitStatus,
+    PayloadKey,
+    WarnContext,
     compute_changed_lines_map,
     compute_changed_new_lines_from_diff,
     extract_candidate_file,
@@ -39,6 +41,15 @@ from validators import (  # noqa: E402, F401
 
 CODE_VALIDATIONS_CONFIG_KEY = "code_validations"
 FILE_ROLE_GENERATED = "generated"
+CONFIG_ENABLED_KEY = "enabled"
+CONFIG_DISABLED_RULES_KEY = "disabled_rules"
+VIOLATION_PATH_KEY = "path"
+VIOLATION_LINE_KEY = "line"
+VIOLATION_RULE_ID_KEY = "rule_id"
+VIOLATION_MESSAGE_KEY = "message"
+RESULT_PASSED_KEY = "passed"
+RESULT_VIOLATIONS_KEY = "violations"
+RESULT_ERROR_KEY = "error"
 
 
 def read_source_for_validation(path: Path, rel_path: str, *, strict: bool = False) -> str | None:
@@ -49,7 +60,7 @@ def read_source_for_validation(path: Path, rel_path: str, *, strict: bool = Fals
         msg = f"Failed to read '{rel_path}': {exc}"
         if strict:
             raise ValueError(msg) from exc
-        warn_stderr("code_validations", msg)
+        warn_stderr(WarnContext.CODE_VALIDATIONS, msg)
         return None
 
 
@@ -67,8 +78,8 @@ def load_validation_config(
     if val is False:
         return (False, set())
     if isinstance(val, dict):
-        enabled = bool(val.get("enabled", True))
-        raw_disabled = val.get("disabled_rules", [])
+        enabled = bool(val.get(CONFIG_ENABLED_KEY, True))
+        raw_disabled = val.get(CONFIG_DISABLED_RULES_KEY, [])
         disabled = (
             {str(r).strip() for r in raw_disabled if str(r).strip()}
             if isinstance(raw_disabled, list)
@@ -220,7 +231,7 @@ def validate_repo(repo_root: Path, files: list[str] | None = None) -> list[CodeV
 
 def validate_hook_target(payload: dict[str, Any], repo_root: Path) -> tuple[str | None, list[CodeViolation]]:
     """Validate the target file of a write/edit hook payload (diff-scoped against `HEAD`)."""
-    if payload.get("error"):
+    if payload.get(PayloadKey.ERROR):
         return (None, [])
     raw_path = extract_candidate_file(payload)
     if not raw_path or Path(raw_path).suffix.lower() not in supported_extensions():
@@ -264,7 +275,7 @@ def format_hook_violation_message(violations: list[CodeViolation | dict[str, Any
     items = [
         v.format_diagnostic()
         if isinstance(v, CodeViolation)
-        else f"{v.get('path')}:{v.get('line')}: [{v.get('rule_id')}] {v.get('message')}"
+        else f"{v.get(VIOLATION_PATH_KEY)}:{v.get(VIOLATION_LINE_KEY)}: [{v.get(VIOLATION_RULE_ID_KEY)}] {v.get(VIOLATION_MESSAGE_KEY)}"
         for v in violations[:8]
     ]
     extra = f" (+{len(violations) - 8} more)" if len(violations) > 8 else ""
@@ -286,13 +297,20 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as exc:
         if args.json:
-            print(json.dumps({"passed": False, "error": str(exc), "violations": []}))
+            print(json.dumps({RESULT_PASSED_KEY: False, RESULT_ERROR_KEY: str(exc), RESULT_VIOLATIONS_KEY: []}))
         else:
             print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
     if args.json:
-        print(json.dumps({"passed": not violations, "violations": [v.to_dict() for v in violations]}))
+        print(
+            json.dumps(
+                {
+                    RESULT_PASSED_KEY: not violations,
+                    RESULT_VIOLATIONS_KEY: [v.to_dict() for v in violations],
+                }
+            )
+        )
     elif violations:
         for v in violations:
             print(v.format_diagnostic())

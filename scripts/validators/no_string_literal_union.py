@@ -6,6 +6,13 @@ from . import CodeValidator, CodeViolation, register_validator
 from .ts_lexer import TokenKind, is_suppressed, skip_balanced, tokenize_ts
 
 NO_STRING_LITERAL_UNION_RULE_ID = "no-string-literal-union"
+DECLARE_KEYWORD = "declare"
+TYPE_KEYWORD = "type"
+FROM_KEYWORD = "from"
+NON_TYPE_ALIAS_PREFIX_KEYWORDS = frozenset({"const", "let", "var", "import", "get", "set", DECLARE_KEYWORD})
+NON_TYPE_ALIAS_PREFIX_PUNCTS = frozenset({".", ":"})
+NULLABLE_TYPE_KEYWORDS = frozenset({"null", "undefined"})
+STATEMENT_TERMINATOR_PUNCTS = frozenset({";", "}"})
 CONTINUATION_TOKENS = frozenset({"|", "&", "[", "?", ":", "extends", "keyof", "as", ".", "+"})
 AMBIENT_BLOCK_KEYWORDS = frozenset({"global", "module", "namespace"})
 
@@ -41,13 +48,13 @@ def check_no_string_literal_unions(rel_path: str, content: str) -> list[CodeViol
             i += 1
             continue
 
-        if tok.kind == TokenKind.IDENT and tok.value == "declare":
+        if tok.kind == TokenKind.IDENT and tok.value == DECLARE_KEYWORD:
             if i + 1 < n and tokens[i + 1].kind == TokenKind.IDENT and tokens[i + 1].value in AMBIENT_BLOCK_KEYWORDS:
                 pending_ambient_brace = True
             i += 1
             continue
 
-        if tok.kind != TokenKind.IDENT or tok.value != "type":
+        if tok.kind != TokenKind.IDENT or tok.value != TYPE_KEYWORD:
             i += 1
             continue
 
@@ -57,13 +64,13 @@ def check_no_string_literal_unions(rel_path: str, content: str) -> list[CodeViol
             continue
         if i > 0:
             prev = tokens[i - 1]
-            if (prev.kind == TokenKind.IDENT and prev.value in ("const", "let", "var", "import", "get", "set", "declare")) or (
-                prev.kind == TokenKind.PUNCT and prev.value in (".", ":")
+            if (prev.kind == TokenKind.IDENT and prev.value in NON_TYPE_ALIAS_PREFIX_KEYWORDS) or (
+                prev.kind == TokenKind.PUNCT and prev.value in NON_TYPE_ALIAS_PREFIX_PUNCTS
             ):
                 i += 1
                 continue
 
-        if i + 2 >= n or tokens[i + 1].kind != TokenKind.IDENT or tokens[i + 1].value == "from":
+        if i + 2 >= n or tokens[i + 1].kind != TokenKind.IDENT or tokens[i + 1].value == FROM_KEYWORD:
             i += 1
             continue
 
@@ -104,7 +111,7 @@ def check_no_string_literal_unions(rel_path: str, content: str) -> list[CodeViol
                     end_line = max(end_line, arm.end_line)
                     j += 1
                     expect_arm = False
-                elif arm.kind == TokenKind.IDENT and arm.value in ("null", "undefined"):
+                elif arm.kind == TokenKind.IDENT and arm.value in NULLABLE_TYPE_KEYWORDS:
                     end_line = max(end_line, arm.end_line)
                     j += 1
                     expect_arm = False
@@ -128,7 +135,7 @@ def check_no_string_literal_unions(rel_path: str, content: str) -> list[CodeViol
                 terminated = True
             else:
                 next_tok = tokens[j]
-                if next_tok.kind == TokenKind.PUNCT and next_tok.value in (";", "}"):
+                if next_tok.kind == TokenKind.PUNCT and next_tok.value in STATEMENT_TERMINATOR_PUNCTS:
                     terminated = True
                 elif next_tok.line > end_line and next_tok.value not in CONTINUATION_TOKENS:
                     terminated = True
