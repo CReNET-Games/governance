@@ -196,3 +196,190 @@ def compute_changed_lines_map(
         section_lines.append(line)
     _flush()
     return changed_map
+
+
+def read_stdin_payload() -> dict[str, Any]:
+    """Read a JSON object from stdin, returning `{}` when empty or TTY and warning on malformed input."""
+    if sys.stdin is None or sys.stdin.isatty():
+        return {}
+    try:
+        raw = sys.stdin.read().strip()
+    except OSError as exc:
+        warn_stderr("stdin", f"Failed to read hook payload: {exc}")
+        return {}
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        warn_stderr("stdin", f"Invalid JSON hook payload: {exc}")
+        return {}
+    if not isinstance(data, dict):
+        warn_stderr("stdin", f"Expected JSON object hook payload, got {type(data).__name__}")
+        return {}
+    return data
+
+
+def detect_harness(payload: dict[str, Any], env: Mapping[str, str] | None = None) -> str:
+    """Detect calling agent harness (`antigravity`, `claude`, or `cursor`)."""
+    environ = env if env is not None else os.environ
+    if "workspace_roots" in payload or "cursor_version" in payload:
+        return "cursor"
+    if any(
+        key in payload
+        for key in (
+            "hookEventName",
+            "workspacePaths",
+            "toolCall",
+            "continuationActive",
+            "terminationReason",
+            "artifactDirectoryPath",
+            "transcriptPath",
+        )
+    ):
+        return "antigravity"
+    if (
+        any(
+            key in payload
+            for key in (
+                "hook_event_name",
+                "tool_name",
+                "tool_input",
+                "stop_hook_active",
+                "session_id",
+                "transcript_path",
+            )
+        )
+        or bool(environ.get("CLAUDE_PROJECT_DIR"))
+    ):
+        return "claude"
+    return "antigravity"
+
+
+def detect_event(payload: dict[str, Any]) -> str:
+    """Detect normalized lifecycle event (`post_tool_use`, `post_invocation`, `stop`, or `unknown`)."""
+    raw_event = payload.get("hookEventName") or payload.get("hook_event_name")
+    if isinstance(raw_event, str) and raw_event.strip():
+        norm = re.sub(r"[^a-z]", "", raw_event.strip().lower())
+        if norm == "posttooluse":
+            return "post_tool_use"
+        if norm == "postinvocation":
+            return "post_invocation"
+        if norm == "stop":
+            return "stop"
+    if any(key in payload for key in ("toolCall", "tool_call", "tool_name", "toolName")):
+        return "post_tool_use"
+    if "invocationNum" in payload:
+        return "post_invocation"
+    if any(key in payload for key in ("terminationReason", "stop_hook_active", "continuationActive")):
+        return "stop"
+    if "session_id" in payload and "transcript_path" in payload:
+        return "stop"
+    return "unknown"
+
+
+def resolve_workspace_root(payload: dict[str, Any], env: Mapping[str, str] | None = None) -> Path:
+    """Resolve the active workspace repository root from payload fields or environment."""
+    environ = env if env is not None else os.environ
+    for key in ("workspacePaths", "workspace_paths", "workspace_roots"):
+        paths = payload.get(key)
+        if isinstance(paths, list) and paths and isinstance(paths[0], str):
+            p = Path(paths[0])
+            if p.exists():
+                return find_repo_root(p)
+    cwd_val = payload.get("cwd")
+    if isinstance(cwd_val, str) and cwd_val:
+        p = Path(cwd_val)
+        if p.exists():
+            return find_repo_root(p)
+    claude_dir = environ.get("CLAUDE_PROJECT_DIR")
+    if claude_dir:
+        p = Path(claude_dir)
+        if p.exists():
+            return find_repo_root(p)
+    return find_repo_root()
+
+
+def extract_tool_info(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Extract normalized `(tool_name, args_dict)` from Antigravity, Cursor, or Claude payloads."""
+    tool_call = payload.get("toolCall") or payload.get("tool_call")
+    if isinstance(tool_call, dict):
+        name = str(tool_call.get("name") or tool_call.get("toolName") or "")
+        args = tool_call.get("args") or tool_call.get("arguments") or {}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except json.JSONDecodeError:
+                args = {"raw": args}
+        return name, args if isinstance(args, dict) else {}
+
+    name = str(payload.get("tool_name") or payload.get("toolName") or "")
+    args = payload.get("tool_input") or payload.get("args") or {}
+    return name, args if isinstance(args, dict) else {}
+
+
+def extract_candidate_file(payload: dict[str, Any]) -> str | None:
+    """Extract edited file path from any supported harness tool payload."""
+    _tool_name, args = extract_tool_info(payload)
+    for key in FILE_ARG_KEYS:
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _uid_tag() -> str:
+    if hasattr(os, "getuid"):
+        return str(os.getuid())
+    raw = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+    return re.sub(r"[^A-Za-z0-9._-]", "_", raw)[:32] or "user"
+
+
+def marker_path(payload: dict[str, Any], prefix: str = DEFAULT_MARKER_PREFIX) -> Path:
+    """Return portable, UID-scoped temp marker path for a conversation."""
+    conv_id = str(
+        payload.get("conversationId")
+        or payload.get("conversation_id")
+        or payload.get("session_id")
+        or "default"
+    )
+    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", conv_id)[:80] or "default"
+    return Path(tempfile.gettempdir()) / f"{prefix}-{_uid_tag()}-{safe_id}.json"
+
+
+def load_marker(marker: Path) -> dict[str, Any]:
+    """Load JSON marker dict safely, warning and self-healing corrupt markers."""
+    if not marker.exists():
+        return {}
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        warn_stderr("marker", f"Failed to load {marker.name}: {exc}")
+        clear_marker(marker)
+        return {}
+    if not isinstance(data, dict):
+        warn_stderr("marker", f"Expected JSON object in {marker.name}, got {type(data).__name__}")
+        clear_marker(marker)
+        return {}
+    return data
+
+
+def save_marker(marker: Path, data: dict[str, Any]) -> None:
+    """Persist marker dict safely (unlinking when empty), warning on I/O failure."""
+    has_code = bool(data.get("code_violations_by_file"))
+    has_asset = bool(data.get("asset_verify") or data.get("asset_corrupt_error"))
+    try:
+        if has_code or has_asset:
+            marker.write_text(json.dumps(data), encoding="utf-8")
+        else:
+            marker.unlink(missing_ok=True)
+    except OSError as exc:
+        warn_stderr("marker", f"Failed to save {marker.name}: {exc}")
+
+
+def clear_marker(marker: Path) -> None:
+    """Remove marker file safely, warning on I/O failure."""
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError as exc:
+        warn_stderr("marker", f"Failed to remove {marker.name}: {exc}")

@@ -150,3 +150,114 @@ def test_ledger_project_config_raw_json_override(tmp_path: Path):
     with pytest.raises(ledger.LedgerCorruptError):
         ledger.get_project_config(tmp_path, raw_json_override="{")
 
+
+# ---------------------------------------------------------------------------
+# Section 2: Commit 3 helpers (stdin, harness/event detection, payload, markers)
+# ---------------------------------------------------------------------------
+
+
+def test_read_stdin_payload_cases(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    class _FakeTty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", _FakeTty('{"a": 1}'))
+    assert harness.read_stdin_payload() == {}
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert harness.read_stdin_payload() == {}
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("{bad"))
+    assert harness.read_stdin_payload() == {}
+    assert "Invalid JSON hook payload" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("[1, 2]"))
+    assert harness.read_stdin_payload() == {}
+    assert "Expected JSON object hook payload" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"a": 1}'))
+    assert harness.read_stdin_payload() == {"a": 1}
+
+
+@pytest.mark.parametrize(
+    ("payload", "env", "expected_harness", "expected_event"),
+    [
+        ({"hookEventName": "PostToolUse", "toolCall": {"name": "edit_file"}}, {}, "antigravity", "post_tool_use"),
+        ({"workspacePaths": ["/tmp"], "invocationNum": 1}, {}, "antigravity", "post_invocation"),
+        ({"terminationReason": "NO_TOOL_CALL"}, {}, "antigravity", "stop"),
+        ({"hook_event_name": "PostToolUse", "tool_name": "Write"}, {}, "claude", "post_tool_use"),
+        ({"session_id": "s1", "transcript_path": "/tmp/t.jsonl"}, {}, "claude", "stop"),
+        ({}, {"CLAUDE_PROJECT_DIR": "/tmp"}, "claude", "unknown"),
+        ({"workspace_roots": ["/tmp"], "tool_name": "mcp_x"}, {}, "cursor", "post_tool_use"),
+        ({"cursor_version": "1.0"}, {}, "cursor", "unknown"),
+        ({}, {}, "antigravity", "unknown"),
+    ],
+)
+def test_detect_harness_and_event_matrix(
+    payload: dict,
+    env: dict[str, str],
+    expected_harness: str,
+    expected_event: str,
+):
+    assert harness.detect_harness(payload, env=env) == expected_harness
+    assert harness.detect_event(payload) == expected_event
+
+
+def test_resolve_workspace_root_precedence(git_repo: Path, tmp_path: Path):
+    other = tmp_path / "other"
+    other.mkdir()
+    assert harness.resolve_workspace_root({"workspacePaths": [str(git_repo)]}) == git_repo.resolve()
+    assert harness.resolve_workspace_root({"workspace_roots": [str(git_repo)]}) == git_repo.resolve()
+    assert harness.resolve_workspace_root({"cwd": str(git_repo)}) == git_repo.resolve()
+    assert harness.resolve_workspace_root({}, env={"CLAUDE_PROJECT_DIR": str(git_repo)}) == git_repo.resolve()
+
+
+def test_extract_tool_info_and_candidate_file():
+    assert harness.extract_tool_info(
+        {"toolCall": {"name": "edit_file", "args": {"Path": "/tmp/a.ts"}}}
+    ) == ("edit_file", {"Path": "/tmp/a.ts"})
+    assert harness.extract_tool_info(
+        {"toolCall": {"name": "create_file", "args": json.dumps({"AbsolutePath": "/tmp/b.ts"})}}
+    ) == ("create_file", {"AbsolutePath": "/tmp/b.ts"})
+    assert harness.extract_tool_info(
+        {"toolCall": {"name": "run_command", "args": "not-json"}}
+    ) == ("run_command", {"raw": "not-json"})
+    assert harness.extract_tool_info(
+        {"tool_name": "Write", "tool_input": {"file_path": "/tmp/c.ts"}}
+    ) == ("Write", {"file_path": "/tmp/c.ts"})
+
+    assert harness.extract_candidate_file({"tool_name": "Write", "tool_input": {"file_path": "/tmp/c.ts"}}) == "/tmp/c.ts"
+    assert harness.extract_candidate_file({"tool_name": "Bash", "tool_input": {"command": "ls"}}) is None
+
+
+def test_marker_lifecycle_helpers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    m = harness.marker_path({"conversationId": "conv/test"})
+    assert m.parent == tmp_path
+    assert "conv_test" in m.name
+
+    assert harness.load_marker(m) == {}
+    m.write_text("{corrupt", encoding="utf-8")
+    assert harness.load_marker(m) == {}
+    assert not m.exists()  # self-healed
+    assert "Failed to load" in capsys.readouterr().err
+
+    harness.save_marker(m, {"code_violations_by_file": {"a.ts": [{"line": 1}]}})
+    assert m.exists()
+    assert harness.load_marker(m)["code_violations_by_file"]["a.ts"][0]["line"] == 1
+
+    # Empty marker payload unlinks the file
+    harness.save_marker(m, {})
+    assert not m.exists()
+
+    harness.save_marker(m, {"asset_verify": {"ok": False}})
+    assert m.exists()
+    harness.clear_marker(m)
+    assert not m.exists()
+
+    # OSError during save warns to stderr instead of failing silently
+    missing_dir_marker = tmp_path / "no-such-dir" / "m.json"
+    harness.save_marker(missing_dir_marker, {"asset_verify": {"ok": False}})
+    assert "Failed to save" in capsys.readouterr().err
