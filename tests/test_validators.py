@@ -11,14 +11,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import validators  # noqa: E402
-from validators import no_string_literal_union  # noqa: E402
+from validators import no_magic_string_literal, no_string_literal_union  # noqa: E402
 
 
 def test_registry_autoregisters_builtin_validator():
     rule_ids = [v.rule_id for v in validators.VALIDATORS]
     assert "no-string-literal-union" in rule_ids
+    assert "no-magic-string-literal" in rule_ids
     exts = validators.supported_extensions()
-    assert {".ts", ".tsx", ".mts", ".cts"}.issubset(exts)
+    assert {".ts", ".tsx", ".mts", ".cts", ".py"}.issubset(exts)
 
 
 @pytest.mark.parametrize(
@@ -110,3 +111,125 @@ def test_check_no_string_literal_unions(source: str, expected_count: int):
     for v in found:
         assert v.rule_id == "no-string-literal-union"
         assert "or runtime `enum`" not in v.message
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "source", "expected_min"),
+    [
+        pytest.param(
+            "src/a.py",
+            "def f(h):\n  if h == 'claude': return 1\ndef g(h):\n  if h == 'claude': return 2\n",
+            1,
+            id="py_repeated_eq",
+        ),
+        pytest.param(
+            "src/a.py",
+            "def f(h):\n  if h == 'claude': return 1\n  if h == 'cursor': return 2\n",
+            1,
+            id="py_multibranch_if",
+        ),
+        pytest.param(
+            "src/a.py",
+            "def f(h):\n  match h:\n    case 'alpha': return 1\n    case 'beta': return 2\n",
+            1,
+            id="py_match_case",
+        ),
+        pytest.param(
+            "src/a.py",
+            "def f(args):\n  for k in ('prompt', 'Prompt', 'brief'):\n    pass\n",
+            1,
+            id="py_inline_for_tuple",
+        ),
+        pytest.param(
+            "src/a.py",
+            "def f(k):\n  return k in {'alpha', 'beta', 'gamma'}\n",
+            1,
+            id="py_inline_in_set",
+        ),
+        pytest.param(
+            "src/a.py",
+            "def f(d):\n  return d.get('CommandLine')\ndef g(d):\n  return d['CommandLine']\n",
+            1,
+            id="py_dict_key_cross_fn",
+        ),
+        pytest.param(
+            "src/a.py",
+            "def f(h):\n  return h == 'only_once'\n",
+            0,
+            id="py_single_eq_allowed",
+        ),
+        pytest.param(
+            "src/a.py",
+            "KEYS = ('prompt', 'Prompt', 'brief')\ndef f(args):\n  for k in KEYS:\n    pass\n",
+            0,
+            id="py_module_const_tuple_allowed",
+        ),
+        pytest.param(
+            "src/a.py",
+            "# crenet-ignore-file: no-magic-string-literal\ndef f(h):\n  return h == 'claude' or h == 'claude'\n",
+            0,
+            id="py_file_ignore",
+        ),
+        pytest.param(
+            "src/a.py",
+            "def f(h):\n  # crenet-ignore: no-magic-string-literal\n  if h == 'claude': return 1\n  return h == 'claude'\n",
+            0,
+            id="py_line_ignore",
+        ),
+        pytest.param(
+            "src/a.ts",
+            "function f(h: string) { if (h === 'claude') return 1; if (h === 'claude') return 2; }",
+            1,
+            id="ts_repeated_eq",
+        ),
+        pytest.param(
+            "src/a.ts",
+            "function f(h: string) { switch (h) { case 'quiz': return 1; case 'caelum': return 2; } }",
+            1,
+            id="ts_switch_case",
+        ),
+        pytest.param(
+            "src/a.ts",
+            "function f(k: string) { return ['alpha', 'beta', 'gamma'].includes(k); }",
+            1,
+            id="ts_inline_includes",
+        ),
+        pytest.param(
+            "src/a.ts",
+            "function f() { for (const k of ['alpha', 'beta', 'gamma']) {} }",
+            1,
+            id="ts_inline_for_of",
+        ),
+        pytest.param(
+            "src/a.ts",
+            "function f() { return new Set(['alpha', 'beta', 'gamma']); }",
+            1,
+            id="ts_inline_new_set",
+        ),
+        pytest.param(
+            "src/a.ts",
+            "function f(m: any) { return m.get('CommandLine'); }\nfunction g(m: any) { return m['CommandLine']; }",
+            1,
+            id="ts_dict_key_cross_fn",
+        ),
+        pytest.param(
+            "src/a.ts",
+            "function f(x: unknown) { return typeof x === 'string' && typeof x === 'number'; }",
+            0,
+            id="ts_typeof_allowed",
+        ),
+        pytest.param(
+            "src/a.ts",
+            "type T = Foo['bar'];\ntype U = Baz['bar'];\ntype V = Qux['bar'];",
+            0,
+            id="ts_type_indexed_access_allowed",
+        ),
+    ],
+)
+def test_check_no_magic_string_literals(rel_path: str, source: str, expected_min: int):
+    found = no_magic_string_literal.check_no_magic_string_literals(rel_path, source)
+    if expected_min == 0:
+        assert found == [], found
+    else:
+        assert len(found) >= expected_min, found
+        assert all(v.rule_id == "no-magic-string-literal" for v in found)

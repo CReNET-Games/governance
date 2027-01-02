@@ -282,3 +282,106 @@ if (reports.length !== 1 || reports[0].data.name !== 'GameTarget') {{
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
+
+
+def test_skip_tests_unscoped_exclude_and_cli_staged(git_repo: Path, capsys: pytest.CaptureFixture[str]):
+    py_magic = "def f(h):\n  if h == 'claude': return 1\n  if h == 'claude': return 2\n"
+    # Test files are skipped by `no-magic-string-literal` (`skip_tests=True`)
+    assert code_validations.validate_file_content("tests/test_demo.py", py_magic, repo_root=git_repo) == []
+    assert len(code_validations.validate_file_content("src/demo.py", py_magic, repo_root=git_repo)) >= 1
+
+    # `unscoped_exclude` skips full-repo scans (`changed_lines=None`) but still flags changed lines
+    (git_repo / ".crenet-governance.json").write_text(
+        json.dumps(
+            {
+                "code_validations": {
+                    "unscoped_exclude": {"no-magic-string-literal": ["scripts/legacy.py"]}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert code_validations.validate_file_content("scripts/legacy.py", py_magic, repo_root=git_repo) == []
+    assert (
+        len(
+            code_validations.validate_file_content(
+                "scripts/legacy.py", py_magic, repo_root=git_repo, changed_lines={2}
+            )
+        )
+        >= 1
+    )
+
+    # CLI `--staged` catches staged violations and passes when clean
+    staged_bad = git_repo / "src" / "staged_bad.py"
+    staged_bad.parent.mkdir(parents=True, exist_ok=True)
+    staged_bad.write_text(py_magic, encoding="utf-8")
+    subprocess.run(["git", "add", "src/staged_bad.py"], cwd=git_repo, check=True, capture_output=True)
+    assert code_validations.main(["--repo", str(git_repo), "--staged"]) == 1
+    assert "no-magic-string-literal" in capsys.readouterr().out
+
+    staged_bad.write_text("def f(h):\n  return h\n", encoding="utf-8")
+    subprocess.run(["git", "add", "src/staged_bad.py"], cwd=git_repo, check=True, capture_output=True)
+    assert code_validations.main(["--repo", str(git_repo), "--staged"]) == 0
+
+
+def test_eslint_no_magic_string_literal_rule():
+    eslint_mod = REPO_ROOT / "configs" / "eslint.code-standards.mjs"
+    script = f"""
+import {{ noMagicStringLiteralRule }} from {json.dumps(eslint_mod.as_uri())};
+const reports = [];
+const visitor = noMagicStringLiteralRule.create({{
+  filename: 'src/app.ts',
+  report: (r) => reports.push(r),
+}});
+
+const fnNode = {{ loc: {{ start: {{ line: 1 }} }} }};
+visitor.FunctionDeclaration(fnNode);
+visitor.BinaryExpression({{
+  operator: '===',
+  left: {{ type: 'Identifier', name: 'mode' }},
+  right: {{ type: 'Literal', value: 'claude' }},
+}});
+visitor.BinaryExpression({{
+  operator: '===',
+  left: {{ type: 'Identifier', name: 'mode' }},
+  right: {{ type: 'Literal', value: 'claude' }},
+}});
+visitor.BinaryExpression({{
+  operator: '===',
+  left: {{ type: 'UnaryExpression', operator: 'typeof' }},
+  right: {{ type: 'Literal', value: 'string' }},
+}});
+visitor.CallExpression({{
+  callee: {{
+    type: 'MemberExpression',
+    object: {{
+      type: 'ArrayExpression',
+      elements: [
+        {{ type: 'Literal', value: 'alpha' }},
+        {{ type: 'Literal', value: 'beta' }},
+        {{ type: 'Literal', value: 'gamma' }},
+      ],
+    }},
+    property: {{ type: 'Identifier', name: 'includes' }},
+  }},
+  arguments: [],
+}});
+visitor['FunctionDeclaration:exit']();
+visitor['Program:exit']();
+
+const testVisitor = noMagicStringLiteralRule.create({{
+  filename: 'src/app.test.ts',
+  report: () => {{}},
+}});
+if (Object.keys(testVisitor).length !== 0) {{
+  console.error('Expected empty visitor for test file');
+  process.exit(1);
+}}
+const ids = reports.map((r) => r.messageId);
+if (!ids.includes('repeatedComparison') || !ids.includes('inlineCollection')) {{
+  console.error('Unexpected reports:', reports);
+  process.exit(1);
+}}
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr

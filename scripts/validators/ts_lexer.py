@@ -11,12 +11,17 @@ SUPPRESS_ALL_RULE = "all"
 SUPPRESS_DIRECTIVE_RE = re.compile(
     r"crenet-ignore\s*:\s*([A-Za-z0-9_.\-]+(?:\s*,\s*[A-Za-z0-9_.\-]+)*)"
 )
+FILE_SUPPRESS_DIRECTIVE_RE = re.compile(
+    r"crenet-ignore-file\s*:\s*([A-Za-z0-9_.\-]+(?:\s*,\s*[A-Za-z0-9_.\-]+)*)"
+)
+FILE_SUPPRESS_SCAN_LINES = 15
 
 REGEX_PREFIX_KEYWORDS = frozenset(
     {"return", "throw", "case", "typeof", "void", "delete", "in", "of", "instanceof", "yield", "await"}
 )
 NON_REGEX_PRECEDING_PUNCTS = frozenset({")", "]", "}"})
-MULTI_CHAR_PUNCTS = frozenset({"=>", "?."})
+THREE_CHAR_PUNCTS = frozenset({"===", "!=="})
+MULTI_CHAR_PUNCTS = frozenset({"=>", "?.", "==", "!="})
 
 
 class TokenKind(StrEnum):
@@ -54,6 +59,16 @@ def _can_start_regex(prev: Token | None) -> bool:
         return prev.value not in NON_REGEX_PRECEDING_PUNCTS
     if prev.kind == TokenKind.IDENT:
         return prev.value in REGEX_PREFIX_KEYWORDS
+    return False
+
+
+def is_file_suppressed(content: str, rule_id: str) -> bool:
+    """Return True if the file header carries `crenet-ignore-file:` matching `rule_id` or `all`."""
+    for line in content.splitlines()[:FILE_SUPPRESS_SCAN_LINES]:
+        for m in FILE_SUPPRESS_DIRECTIVE_RE.finditer(line):
+            rules = {tok.strip() for tok in m.group(1).split(",") if tok.strip()}
+            if SUPPRESS_ALL_RULE in rules or rule_id in rules:
+                return True
     return False
 
 
@@ -245,7 +260,11 @@ def tokenize_ts(content: str) -> tuple[list[Token], dict[int, set[str]]]:
             tokens.append(Token(TokenKind.NUMBER, content[start:i], line, line))
             continue
 
-        # Multi-character punctuation (`=>`, `?.`)
+        # Three-character and multi-character punctuation (`===`, `!==`, `=>`, `?.`, `==`, `!=`)
+        if i + 2 < n and content[i : i + 3] in THREE_CHAR_PUNCTS:
+            tokens.append(Token(TokenKind.PUNCT, content[i : i + 3], line, line))
+            i += 3
+            continue
         if i + 1 < n and content[i : i + 2] in MULTI_CHAR_PUNCTS:
             tokens.append(Token(TokenKind.PUNCT, content[i : i + 2], line, line))
             i += 2
@@ -295,4 +314,14 @@ def is_suppressed(
         rules = suppressions.get(ln)
         if rules and (SUPPRESS_ALL_RULE in rules or rule_id in rules):
             return True
+    return False
+
+
+def is_file_suppressed(content: str, rule_id: str) -> bool:
+    """Return True if the file header carries `crenet-ignore-file:` matching `rule_id` or `all`."""
+    for line in content.splitlines()[:FILE_SUPPRESS_SCAN_LINES]:
+        for m in FILE_SUPPRESS_DIRECTIVE_RE.finditer(line):
+            rules = {tok.strip() for tok in m.group(1).split(",") if tok.strip()}
+            if SUPPRESS_ALL_RULE in rules or rule_id in rules:
+                return True
     return False

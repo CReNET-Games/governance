@@ -40,6 +40,7 @@ class CodeValidator:
     extensions: tuple[str, ...]
     check_fn: Callable[[str, str], list[CodeViolation]]
     skip_declarations: bool = True
+    skip_tests: bool = False
 
 
 VALIDATORS: list[CodeValidator] = []
@@ -67,4 +68,5 @@ def is_declaration_file(rel_path: str) -> bool:
 
 
 # Auto-register built-in validators.
+from . import no_magic_string_literal as _no_magic_string_literal  # noqa: F401, E402
 from . import no_string_literal_union as _no_string_literal_union  # noqa: F401, E402

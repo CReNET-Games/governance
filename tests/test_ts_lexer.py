@@ -107,3 +107,14 @@ def test_is_suppressed_rules():
     # Suppression on end_line matches multi-line node
     assert ts_lexer.is_suppressed(suppressions, "rule-a", 4, 5, code_lines={3, 4, 5}) is True
     assert ts_lexer.is_suppressed(suppressions, "rule-b", 4, 5, code_lines={3, 4, 5}) is False
+
+
+def test_tokenize_ts_equality_ops_and_file_suppression():
+    tokens, _ = ts_lexer.tokenize_ts("a === b; c !== d; e == f; g != h;")
+    puncts = [t.value for t in tokens if t.kind == ts_lexer.TokenKind.PUNCT and "=" in t.value]
+    assert puncts == ["===", "!==", "==", "!="]
+
+    header = "# crenet-ignore-file: no-magic-string-literal\nx = 1\n"
+    assert ts_lexer.is_file_suppressed(header, "no-magic-string-literal") is True
+    assert ts_lexer.is_file_suppressed(header, "other-rule") is False
+    assert ts_lexer.is_file_suppressed("// crenet-ignore-file: all\n", "other-rule") is True

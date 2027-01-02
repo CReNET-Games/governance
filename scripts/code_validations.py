@@ -17,7 +17,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from commit_sizing import classify_file_role  # noqa: E402
+from commit_sizing import _matches_repo_glob, classify_file_role  # noqa: E402
 from harness import (  # noqa: E402, F401
     GitStatus,
     PayloadKey,
@@ -41,8 +41,10 @@ from validators import (  # noqa: E402, F401
 
 CODE_VALIDATIONS_CONFIG_KEY = "code_validations"
 FILE_ROLE_GENERATED = "generated"
+FILE_ROLE_TEST = "test"
 CONFIG_ENABLED_KEY = "enabled"
 CONFIG_DISABLED_RULES_KEY = "disabled_rules"
+CONFIG_UNSCOPED_EXCLUDE_KEY = "unscoped_exclude"
 VIOLATION_PATH_KEY = "path"
 VIOLATION_LINE_KEY = "line"
 VIOLATION_RULE_ID_KEY = "rule_id"
@@ -64,19 +66,19 @@ def read_source_for_validation(path: Path, rel_path: str, *, strict: bool = Fals
         return None
 
 
-def load_validation_config(
+def _load_full_validation_config(
     repo_root: Path | None,
     *,
     staged: Mapping[str, str] | None = None,
     strict: bool = True,
-) -> tuple[bool, set[str]]:
-    """Load `(enabled, disabled_rules)` from `.crenet-governance.json` key `code_validations`."""
+) -> tuple[bool, set[str], dict[str, tuple[str, ...]]]:
+    """Load `(enabled, disabled_rules, unscoped_exclude)` from `.crenet-governance.json`."""
     data = load_governance_config(repo_root, staged=staged, strict=strict)
     if CODE_VALIDATIONS_CONFIG_KEY not in data:
-        return (True, set())
+        return (True, set(), {})
     val = data[CODE_VALIDATIONS_CONFIG_KEY]
     if val is False:
-        return (False, set())
+        return (False, set(), {})
     if isinstance(val, dict):
         enabled = bool(val.get(CONFIG_ENABLED_KEY, True))
         raw_disabled = val.get(CONFIG_DISABLED_RULES_KEY, [])
@@ -85,8 +87,27 @@ def load_validation_config(
             if isinstance(raw_disabled, list)
             else set()
         )
-        return (enabled, disabled)
-    return (True, set())
+        raw_unscoped = val.get(CONFIG_UNSCOPED_EXCLUDE_KEY, {})
+        unscoped_exclude: dict[str, tuple[str, ...]] = {}
+        if isinstance(raw_unscoped, dict):
+            for rule_id, patterns in raw_unscoped.items():
+                if isinstance(patterns, list):
+                    cleaned = tuple(str(p).strip() for p in patterns if str(p).strip())
+                    if cleaned:
+                        unscoped_exclude[str(rule_id).strip()] = cleaned
+        return (enabled, disabled, unscoped_exclude)
+    return (True, set(), {})
+
+
+def load_validation_config(
+    repo_root: Path | None,
+    *,
+    staged: Mapping[str, str] | None = None,
+    strict: bool = True,
+) -> tuple[bool, set[str]]:
+    """Load `(enabled, disabled_rules)` from `.crenet-governance.json` key `code_validations`."""
+    enabled, disabled, _unscoped = _load_full_validation_config(repo_root, staged=staged, strict=strict)
+    return (enabled, disabled)
 
 
 def validate_file_content(
@@ -99,8 +120,11 @@ def validate_file_content(
     strict: bool = True,
 ) -> list[CodeViolation]:
     """Run all enabled validators applicable to `rel_path` against `content`."""
-    enabled, disabled_rules = load_validation_config(repo_root, staged=staged, strict=strict)
-    if not enabled or classify_file_role(rel_path) == FILE_ROLE_GENERATED:
+    enabled, disabled_rules, unscoped_exclude = _load_full_validation_config(
+        repo_root, staged=staged, strict=strict
+    )
+    role = classify_file_role(rel_path)
+    if not enabled or role == FILE_ROLE_GENERATED:
         return []
 
     ext = Path(rel_path).suffix.lower()
@@ -114,6 +138,12 @@ def validate_file_content(
             continue
         if validator.skip_declarations and is_decl:
             continue
+        if validator.skip_tests and role == FILE_ROLE_TEST:
+            continue
+        if changed_lines is None:
+            patterns = unscoped_exclude.get(validator.rule_id, ())
+            if any(_matches_repo_glob(rel_path, pat) for pat in patterns):
+                continue
         for v in validator.check_fn(rel_path, content):
             if changed_lines is None or any(ln in changed_lines for ln in range(v.line, v.end_line + 1)):
                 violations.append(v)
