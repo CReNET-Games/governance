@@ -2,11 +2,11 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Bash|Task|Agent|mcp__.*",
+        "matcher": "Bash|Task|Agent|Write|Edit|MultiEdit|mcp__.*",
         "hooks": [
           {
             "type": "command",
-            "command": "bash -c 'for p in .claude/hooks/check_assets.sh governance/.claude/hooks/check_assets.sh; do [ -f \"$p\" ] && exec bash \"$p\" --mode claude_post_tool_use; done; echo \"{}\"' "
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/hook.py\""
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -c 'for p in .claude/hooks/check_assets.sh governance/.claude/hooks/check_assets.sh; do [ -f \"$p\" ] && exec bash \"$p\" --mode claude_stop; done; echo \"{}\"' "
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/hook.py\""
           }
         ]
       }

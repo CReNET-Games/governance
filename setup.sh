@@ -60,6 +60,9 @@ update_global_mcp_configs() {
 if [ "$GLOBAL_MODE" -eq 1 ]; then
   if [ "$MODE" = "uninstall" ]; then
     update_global_mcp_configs "uninstall" "$GLOBAL_DIR/scripts/run-mcp.sh"
+    if [ -L "$HOME/.local/bin/crenet-commit" ] && [[ "$(readlink "$HOME/.local/bin/crenet-commit")" == */crenet-governance/* ]]; then
+      rm -f "$HOME/.local/bin/crenet-commit"
+    fi
     if [ -n "$GLOBAL_DIR" ] && [[ "$GLOBAL_DIR" == */crenet-governance ]]; then
       rm -rf "$GLOBAL_DIR"
     fi
@@ -67,13 +70,22 @@ if [ "$GLOBAL_MODE" -eq 1 ]; then
     exit 0
   fi
 
+  rm -rf "$GLOBAL_DIR/mcp-server" "$GLOBAL_DIR/scripts" "$GLOBAL_DIR/configs"
   mkdir -p "$GLOBAL_DIR/mcp-server" "$GLOBAL_DIR/scripts" "$GLOBAL_DIR/schemas"
   cp "$SCRIPT_DIR/mcp-server/server.py" "$GLOBAL_DIR/mcp-server/server.py"
   cp "$SCRIPT_DIR/scripts/"*.py "$GLOBAL_DIR/scripts/"
+  if [ -d "$SCRIPT_DIR/scripts/validators" ]; then
+    mkdir -p "$GLOBAL_DIR/scripts/validators"
+    cp "$SCRIPT_DIR/scripts/validators/"*.py "$GLOBAL_DIR/scripts/validators/"
+  fi
   cp "$SCRIPT_DIR/scripts/run-mcp.sh" "$GLOBAL_DIR/scripts/run-mcp.sh"
   cp "$SCRIPT_DIR/schemas/asset_ledger_schema.json" "$GLOBAL_DIR/schemas/asset_ledger_schema.json"
   cp "$SCRIPT_DIR/fastmcp.json" "$GLOBAL_DIR/fastmcp.json"
   cp "$SCRIPT_DIR/pyproject.toml" "$GLOBAL_DIR/pyproject.toml"
+  if [ -d "$SCRIPT_DIR/configs" ]; then
+    mkdir -p "$GLOBAL_DIR/configs"
+    cp "$SCRIPT_DIR/configs/"* "$GLOBAL_DIR/configs/"
+  fi
   if [ -f "$SCRIPT_DIR/uv.lock" ]; then
     cp "$SCRIPT_DIR/uv.lock" "$GLOBAL_DIR/uv.lock"
   fi
@@ -88,6 +100,11 @@ if [ "$GLOBAL_MODE" -eq 1 ]; then
     if [ ! -e "$GLOBAL_DIR/.venv" ] && [ -d "$SCRIPT_DIR/.venv" ]; then
       ln -s "$SCRIPT_DIR/.venv" "$GLOBAL_DIR/.venv"
     fi
+  fi
+
+  mkdir -p "$HOME/.local/bin"
+  if [ ! -e "$HOME/.local/bin/crenet-commit" ] || [ -L "$HOME/.local/bin/crenet-commit" ]; then
+    ln -sfn "$GLOBAL_DIR/scripts/atomic_commit.py" "$HOME/.local/bin/crenet-commit"
   fi
 
   update_global_mcp_configs "install" "$GLOBAL_DIR/scripts/run-mcp.sh"
@@ -112,7 +129,7 @@ update_fenced_agents_md() {
 if [ "$MODE" = "uninstall" ]; then
   echo "Cleaning governance symlinks and fenced entries in: $PARENT_DIR"
 
-  rm -rf "$PARENT_DIR/.agents/rules/governance"
+  [ -L "$PARENT_DIR/.agents/rules/governance" ] && rm -f "$PARENT_DIR/.agents/rules/governance"
   if [ -d "$SCRIPT_DIR/.agents/skills" ]; then
     for skill_dir in "$SCRIPT_DIR/.agents/skills/"*; do
       if [ -d "$skill_dir" ]; then
@@ -123,6 +140,7 @@ if [ "$MODE" = "uninstall" ]; then
   fi
   [ -L "$PARENT_DIR/.antigravity" ] && rm -f "$PARENT_DIR/.antigravity"
   [ -L "$PARENT_DIR/.agents/hooks.json" ] && rm -f "$PARENT_DIR/.agents/hooks.json"
+  [ -L "$PARENT_DIR/.agents/hook.py" ] && rm -f "$PARENT_DIR/.agents/hook.py"
   [ -L "$PARENT_DIR/.agents/plugins/crenet-governance" ] && rm -f "$PARENT_DIR/.agents/plugins/crenet-governance"
   rmdir "$PARENT_DIR/.agents/plugins" 2>/dev/null || true
   [ -L "$PARENT_DIR/.mcp.json" ] && rm -f "$PARENT_DIR/.mcp.json"
@@ -131,6 +149,7 @@ if [ "$MODE" = "uninstall" ]; then
     rm -f "$PARENT_DIR/.claude"
   elif [ -d "$PARENT_DIR/.claude" ]; then
     [ -L "$PARENT_DIR/.claude/hooks/check_assets.sh" ] && rm -f "$PARENT_DIR/.claude/hooks/check_assets.sh"
+    [ -L "$PARENT_DIR/.claude/hooks/hook.py" ] && rm -f "$PARENT_DIR/.claude/hooks/hook.py"
     [ -L "$PARENT_DIR/.claude/settings.json" ] && rm -f "$PARENT_DIR/.claude/settings.json"
     if [ -d "$SCRIPT_DIR/.claude/skills" ]; then
       for skill_dir in "$SCRIPT_DIR/.claude/skills/"*; do
@@ -146,12 +165,23 @@ if [ "$MODE" = "uninstall" ]; then
     [ -L "$PARENT_DIR/$ignore_link" ] && rm -f "$PARENT_DIR/$ignore_link"
   done
 
+  if [ -f "$PARENT_DIR/.aiignore" ] && [ -f "$SCRIPT_DIR/.aiignore" ]; then
+    python3 "$SCRIPT_DIR/scripts/setup_sync.py" aiignore "$PARENT_DIR/.aiignore" "$SCRIPT_DIR/.aiignore" uninstall >/dev/null
+  fi
   if [ -f "$PARENT_DIR/.gitignore" ]; then
     update_fenced_gitignore "$PARENT_DIR/.gitignore" "uninstall"
   fi
   if [ -f "$PARENT_DIR/AGENTS.md" ]; then
     update_fenced_agents_md "$PARENT_DIR/AGENTS.md" "uninstall" "$SCRIPT_DIR/.agents/rules" >/dev/null
   fi
+  if git -C "$PARENT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    existing_next_alias="$(git -C "$PARENT_DIR" config --local --get alias.next 2>/dev/null || true)"
+    if [[ "$existing_next_alias" == *"scripts/atomic_commit.py"* ]]; then
+      git -C "$PARENT_DIR" config --local --unset alias.next || true
+    fi
+  fi
+  rmdir "$PARENT_DIR/.agents/rules" "$PARENT_DIR/.agents/skills" "$PARENT_DIR/.agents" 2>/dev/null || true
+  rmdir "$PARENT_DIR/.claude/hooks" "$PARENT_DIR/.claude/skills" "$PARENT_DIR/.claude" 2>/dev/null || true
 
   echo "✔ Governance symlinks cleaned."
   exit 0
@@ -160,6 +190,7 @@ fi
 echo "Initializing Crenet Games Governance in parent workspace: $PARENT_DIR"
 
 if [ "$SCRIPT_DIR" != "$PARENT_DIR" ]; then
+  GOV_REL="$(basename "$SCRIPT_DIR")"
   # 1. Remove legacy top-level symlinks safely (never rm -rf real dirs)
   if [ -L "$PARENT_DIR/.agents" ]; then
     rm -f "$PARENT_DIR/.agents"
@@ -180,14 +211,15 @@ if [ "$SCRIPT_DIR" != "$PARENT_DIR" ]; then
 
   # 2. Granularly link governance rules into .agents/rules/governance
   [ -L "$PARENT_DIR/.agents/rules/governance" ] && rm -f "$PARENT_DIR/.agents/rules/governance"
-  ln -sfn "../../governance/.agents/rules" "$PARENT_DIR/.agents/rules/governance"
+  ln -sfn "../../$GOV_REL/.agents/rules" "$PARENT_DIR/.agents/rules/governance"
   echo "✔ Linked governance rules -> $PARENT_DIR/.agents/rules/governance"
 
   # 3. Granularly link each governance skill into .agents/skills/ and .claude/skills/
   GITIGNORE_ENTRIES=(
     ".agents/rules/governance"
     ".agents/hooks.json"
-    ".claude/hooks/check_assets.sh"
+    ".agents/hook.py"
+    ".claude/hooks/hook.py"
     "# Unambiguous Native / CMake / ESP-IDF / OS Artifacts"
     "cmake-build-*/"
     "_deps/"
@@ -205,13 +237,17 @@ if [ "$SCRIPT_DIR" != "$PARENT_DIR" ]; then
   for skill_dir in "$SCRIPT_DIR/.agents/skills/"*; do
     if [ -d "$skill_dir" ]; then
       skill_name="$(basename "$skill_dir")"
-      rm -rf "$PARENT_DIR/.agents/skills/$skill_name"
-      ln -sfn "../../governance/.agents/skills/$skill_name" "$PARENT_DIR/.agents/skills/$skill_name"
-      GITIGNORE_ENTRIES+=(".agents/skills/$skill_name")
+      if [ ! -e "$PARENT_DIR/.agents/skills/$skill_name" ] || [ -L "$PARENT_DIR/.agents/skills/$skill_name" ]; then
+        rm -f "$PARENT_DIR/.agents/skills/$skill_name"
+        ln -sfn "../../$GOV_REL/.agents/skills/$skill_name" "$PARENT_DIR/.agents/skills/$skill_name"
+        GITIGNORE_ENTRIES+=(".agents/skills/$skill_name")
+      else
+        echo "⚠ Custom directory $PARENT_DIR/.agents/skills/$skill_name detected; left untouched."
+      fi
 
       if [ ! -e "$PARENT_DIR/.claude/skills/$skill_name" ] || [ -L "$PARENT_DIR/.claude/skills/$skill_name" ]; then
         rm -f "$PARENT_DIR/.claude/skills/$skill_name"
-        ln -sfn "../../governance/.agents/skills/$skill_name" "$PARENT_DIR/.claude/skills/$skill_name"
+        ln -sfn "../../$GOV_REL/.agents/skills/$skill_name" "$PARENT_DIR/.claude/skills/$skill_name"
         GITIGNORE_ENTRIES+=(".claude/skills/$skill_name")
       fi
       echo "✔ Linked governance skill '$skill_name'"
@@ -220,18 +256,22 @@ if [ "$SCRIPT_DIR" != "$PARENT_DIR" ]; then
 
   # 3b. Link Antigravity & Claude hooks non-destructively
   if [ -f "$SCRIPT_DIR/.agents/hooks.json" ]; then
-    ln -sfn "../governance/.agents/hooks.json" "$PARENT_DIR/.agents/hooks.json"
+    ln -sfn "../$GOV_REL/.agents/hooks.json" "$PARENT_DIR/.agents/hooks.json"
     echo "✔ Linked agent hooks -> $PARENT_DIR/.agents/hooks.json"
   fi
 
-  if [ -f "$SCRIPT_DIR/.claude/hooks/check_assets.sh" ]; then
-    ln -sfn "../../governance/.claude/hooks/check_assets.sh" "$PARENT_DIR/.claude/hooks/check_assets.sh"
-    echo "✔ Linked Claude hook runner -> $PARENT_DIR/.claude/hooks/check_assets.sh"
+  if [ -f "$SCRIPT_DIR/scripts/hook.py" ]; then
+    ln -sfn "../$GOV_REL/scripts/hook.py" "$PARENT_DIR/.agents/hook.py"
+    ln -sfn "../../$GOV_REL/scripts/hook.py" "$PARENT_DIR/.claude/hooks/hook.py"
+    echo "✔ Linked unified hook dispatcher -> .agents/hook.py & .claude/hooks/hook.py"
   fi
+
+  # Remove legacy per-check wrapper symlink if present
+  [ -L "$PARENT_DIR/.claude/hooks/check_assets.sh" ] && rm -f "$PARENT_DIR/.claude/hooks/check_assets.sh"
 
   if [ -f "$SCRIPT_DIR/.claude/settings.json" ]; then
     if [ ! -e "$PARENT_DIR/.claude/settings.json" ] || [ -L "$PARENT_DIR/.claude/settings.json" ]; then
-      ln -sfn "../governance/.claude/settings.json" "$PARENT_DIR/.claude/settings.json"
+      ln -sfn "../$GOV_REL/.claude/settings.json" "$PARENT_DIR/.claude/settings.json"
       GITIGNORE_ENTRIES+=(".claude/settings.json")
       echo "✔ Linked Claude settings -> $PARENT_DIR/.claude/settings.json"
     else
@@ -276,6 +316,17 @@ if [ "$SCRIPT_DIR" != "$PARENT_DIR" ]; then
   # 6. Fenced AGENTS.md rule index synchronization
   agents_status="$(update_fenced_agents_md "$PARENT_DIR/AGENTS.md" "install" "$SCRIPT_DIR/.agents/rules")"
   echo "✔ Synchronized governance rule index ($agents_status) in $PARENT_DIR/AGENTS.md"
+
+  # 6b. Local git alias for deterministic commit-chain stepping (`git next`)
+  if git -C "$PARENT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    existing_next_alias="$(git -C "$PARENT_DIR" config --local --get alias.next 2>/dev/null || true)"
+    if [ -z "$existing_next_alias" ] || [[ "$existing_next_alias" == *"scripts/atomic_commit.py"* ]]; then
+      git -C "$PARENT_DIR" config --local alias.next "!python3 $GOV_REL/scripts/atomic_commit.py next"
+      echo "✔ Configured local git alias: git next -> $GOV_REL/scripts/atomic_commit.py next"
+    else
+      echo "⚠ Custom git alias.next ('$existing_next_alias') detected; left untouched."
+    fi
+  fi
 fi
 
 # 7. Optional project-level asset provenance opt-out (.crenet-governance.json)

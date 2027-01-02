@@ -65,6 +65,12 @@ def mock_parent_workspace(tmp_path: Path) -> Path:
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     shutil.copytree(
+        GOVERNANCE_REPO_DIR / "configs",
+        submodule_dir / "configs",
+        symlinks=True,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    shutil.copytree(
         GOVERNANCE_REPO_DIR / "scripts",
         submodule_dir / "scripts",
         symlinks=True,
@@ -282,7 +288,8 @@ def test_setup_script_preserves_custom_claude_files_and_supports_opt_out(mock_pa
 
     assert custom_cmd.read_text(encoding="utf-8") == "# Custom Release Command\n"
     assert json.loads(custom_settings.read_text(encoding="utf-8")) == {"custom": True}
-    assert (mock_parent_workspace / ".claude" / "hooks" / "check_assets.sh").is_symlink()
+    assert (mock_parent_workspace / ".agents" / "hook.py").is_symlink()
+    assert (mock_parent_workspace / ".claude" / "hooks" / "hook.py").is_symlink()
     cfg = json.loads((mock_parent_workspace / ".crenet-governance.json").read_text(encoding="utf-8"))
     assert cfg["asset_provenance"] is False
 
@@ -318,6 +325,12 @@ def test_setup_script_global_install_and_clean(mock_parent_workspace: Path, tmp_
     assert launcher.exists()
     assert os.access(launcher, os.X_OK)
     assert (global_dir / "mcp-server" / "server.py").exists()
+    assert (global_dir / "scripts" / "harness.py").exists()
+    assert (global_dir / "scripts" / "validators" / "no_string_literal_union.py").exists()
+    assert (global_dir / "configs" / "eslint.code-standards.mjs").exists()
+    crenet_commit_bin = fake_home / ".local" / "bin" / "crenet-commit"
+    assert crenet_commit_bin.is_symlink()
+    assert crenet_commit_bin.resolve() == (global_dir / "scripts" / "atomic_commit.py").resolve()
 
     expected_launcher = str(launcher)
     agy_cfg = json.loads(agy_cfg_path.read_text(encoding="utf-8"))
@@ -338,6 +351,7 @@ def test_setup_script_global_install_and_clean(mock_parent_workspace: Path, tmp_
 
     subprocess.run([str(submodule_setup), "--global", "--clean"], cwd=tmp_path, env=env, check=True)
     assert not global_dir.exists()
+    assert not crenet_commit_bin.is_symlink()
 
     agy_after = json.loads(agy_cfg_path.read_text(encoding="utf-8"))
     assert "crenet-governance" not in agy_after["mcpServers"]
@@ -420,3 +434,42 @@ def test_setup_script_rejects_non_git_parent(tmp_path: Path):
     assert "not a Git repository" in res.stderr
     assert not (parent_dir / "AGENTS.md").exists()
     assert not (parent_dir / ".agents").exists()
+
+
+def test_setup_script_configures_and_cleans_git_next_alias(mock_parent_workspace: Path):
+    """Verifies setup.sh configures local `git next` alias, preserves custom ones, and cleans on --clean."""
+    shutil.rmtree(mock_parent_workspace / ".git")
+    subprocess.run(["git", "init"], cwd=mock_parent_workspace, check=True, capture_output=True)
+    submodule_setup = mock_parent_workspace / "governance" / "setup.sh"
+
+    subprocess.run([str(submodule_setup)], cwd=mock_parent_workspace, check=True)
+    alias_val = subprocess.check_output(
+        ["git", "config", "--local", "--get", "alias.next"],
+        cwd=mock_parent_workspace,
+        text=True,
+    ).strip()
+    assert alias_val == "!python3 governance/scripts/atomic_commit.py next"
+
+    subprocess.run([str(submodule_setup), "--clean"], cwd=mock_parent_workspace, check=True)
+    res_unset = subprocess.run(
+        ["git", "config", "--local", "--get", "alias.next"],
+        cwd=mock_parent_workspace,
+        capture_output=True,
+        text=True,
+    )
+    assert res_unset.returncode != 0
+
+    # Custom user alias must be preserved across install and --clean
+    subprocess.run(
+        ["git", "config", "--local", "alias.next", "!echo custom"],
+        cwd=mock_parent_workspace,
+        check=True,
+    )
+    subprocess.run([str(submodule_setup)], cwd=mock_parent_workspace, check=True)
+    subprocess.run([str(submodule_setup), "--clean"], cwd=mock_parent_workspace, check=True)
+    preserved = subprocess.check_output(
+        ["git", "config", "--local", "--get", "alias.next"],
+        cwd=mock_parent_workspace,
+        text=True,
+    ).strip()
+    assert preserved == "!echo custom"

@@ -194,3 +194,28 @@ def test_sync_fenced_aiignore_creates_deduplicates_and_refreshes(tmp_path: Path)
     assert "*.pyc" not in synced.splitlines()
     assert synced.splitlines().count("node_modules/") == 1
     assert "*.py[cod]" in synced.splitlines()
+
+
+def test_sync_fenced_aiignore_install_update_uninstall_and_cli(tmp_path: Path):
+    """Covers uninstall/absent/install/update paths for sync_fenced_aiignore and CLI main."""
+    tpl = tmp_path / "tpl.aiignore"
+    tpl.write_text(
+        f"{setup_sync.FENCE_START}\ndist/\nnode_modules/\n{setup_sync.FENCE_END}\n",
+        encoding="utf-8",
+    )
+    target = tmp_path / ".aiignore"
+    assert setup_sync.sync_fenced_aiignore(target, tpl, mode=setup_sync.SyncMode.UNINSTALL) == setup_sync.SyncResult.ABSENT
+    assert setup_sync.main(["aiignore", str(target), str(tpl), "install"]) == 0
+    assert target.exists()
+
+    target.write_text(
+        f"# Custom\nmy_custom/\n\n{tpl.read_text(encoding='utf-8')}",
+        encoding="utf-8",
+    )
+    assert setup_sync.sync_fenced_aiignore(target, tpl, mode=setup_sync.SyncMode.INSTALL) == setup_sync.SyncResult.UPDATED
+    assert "my_custom/" in target.read_text(encoding="utf-8")
+
+    assert setup_sync.sync_fenced_aiignore(target, tpl, mode=setup_sync.SyncMode.UNINSTALL) == setup_sync.SyncResult.CLEANED
+    cleaned = target.read_text(encoding="utf-8")
+    assert "my_custom/" in cleaned
+    assert setup_sync.FENCE_START not in cleaned

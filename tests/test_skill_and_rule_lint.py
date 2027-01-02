@@ -193,3 +193,50 @@ def test_markdown_links_and_antigravity_includes_resolve(doc_path: Path):
                 f"Broken relative link {target!r} in {doc_path.relative_to(REPO_ROOT)} "
                 "(must resolve relative to the document's parent directory)"
             )
+
+
+def test_hooks_json_schema_and_scripts_exist():
+    """Verify .agents/hooks.json and .claude/settings.json are minimal and point to scripts/hook.py."""
+    import json
+
+    target_hook = (REPO_ROOT / "scripts" / "hook.py").resolve()
+    assert target_hook.is_file()
+    assert target_hook.read_text(encoding="utf-8").startswith("#!/usr/bin/env python3")
+
+    for link_rel in (".agents/hook.py", ".claude/hooks/hook.py"):
+        link_path = REPO_ROOT / link_rel
+        assert link_path.is_symlink(), f"Missing symlink: {link_rel}"
+        assert link_path.resolve() == target_hook, f"{link_rel} must resolve to scripts/hook.py"
+
+    forbidden_snippets = ("python3 -c", "bash -c", "for ", "--mode", "--hook")
+
+    # Antigravity .agents/hooks.json
+    hooks_data = json.loads((AGENTS_DIR / "hooks.json").read_text(encoding="utf-8"))
+    assert isinstance(hooks_data, dict) and hooks_data
+    for hook_name, spec in hooks_data.items():
+        assert isinstance(spec, dict), f"Hook '{hook_name}' must be a JSON object"
+        for group in spec.get("PostToolUse", []):
+            assert isinstance(group.get("matcher"), str) and group["matcher"]
+            handlers = group.get("hooks")
+            assert isinstance(handlers, list) and handlers
+            for handler in handlers:
+                cmd = str(handler.get("command", ""))
+                for bad in forbidden_snippets:
+                    assert bad not in cmd, f"Non-minimal command in {hook_name}.PostToolUse: {cmd!r}"
+        for event in ("PostInvocation", "Stop"):
+            for handler in spec.get(event, []):
+                cmd = str(handler.get("command", ""))
+                for bad in forbidden_snippets:
+                    assert bad not in cmd, f"Non-minimal command in {hook_name}.{event}: {cmd!r}"
+
+    # Claude .claude/settings.json
+    claude_data = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    hooks_map = claude_data.get("hooks", {})
+    for event in ("PostToolUse", "Stop"):
+        for group in hooks_map.get(event, []):
+            handlers = group.get("hooks")
+            assert isinstance(handlers, list) and handlers
+            for handler in handlers:
+                cmd = str(handler.get("command", ""))
+                for bad in forbidden_snippets:
+                    assert bad not in cmd, f"Non-minimal command in Claude {event}: {cmd!r}"
