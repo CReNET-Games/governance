@@ -1,0 +1,22 @@
+# Explicit SPDX license overrides for PyPI packages whose upstream wheel metadata
+# is reported as `non-standard` or `UNKNOWN` by deps.dev.
+
+[[PackageOverrides]]
+name = "colorama"
+ecosystem = "PyPI"
+license.override = ["BSD-3-Clause"]
+
+[[PackageOverrides]]
+name = "pyperclip"
+ecosystem = "PyPI"
+license.override = ["BSD-3-Clause"]
+
+[[PackageOverrides]]
+name = "pywin32"
+ecosystem = "PyPI"
+license.override = ["PSF-2.0"]
+
+[[PackageOverrides]]
+name = "uncalled-for"
+ecosystem = "PyPI"
+license.override = ["MIT"]

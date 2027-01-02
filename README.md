@@ -1,6 +1,6 @@
 # Agentic Engineering Governance: FastMCP Guardrails, Atomic Commit Verification & 2-Stage LLM-as-Judge CI
 
-[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FCReNET-Games%2Fgovernance.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2FCReNET-Games%2Fgovernance?ref=badge_shield)
+[![Dependency & License Audit](https://github.com/CReNET-Games/governance/actions/workflows/dependency-audit.yml/badge.svg)](https://github.com/CReNET-Games/governance/actions/workflows/dependency-audit.yml)
 [![Test Hooks](https://github.com/CReNET-Games/governance/actions/workflows/test-hooks.yml/badge.svg)](https://github.com/CReNET-Games/governance/actions/workflows/test-hooks.yml)
 [![Skill & Rule LLM Evals](https://github.com/CReNET-Games/governance/actions/workflows/eval-skills.yml/badge.svg)](https://github.com/CReNET-Games/governance/actions/workflows/eval-skills.yml)
 
@@ -131,6 +131,9 @@ make lint-skills
 # Run static code validations (e.g., no-string-literal-union, no-magic-string-literal)
 make lint-code
 
+# Scan dependencies for known CVEs and license allowlist compliance (OSV-Scanner CLI or container)
+make audit-deps
+
 # Run the 2-stage LLM-as-Judge & adversarial behavioral evaluation suite
 GEMINI_API_KEY="..." make test-evals
 ```
@@ -199,5 +202,3 @@ governance/
 ## License
 
 Released under the [MIT License](LICENSE).
-
-[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2FCReNET-Games%2Fgovernance.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2FCReNET-Games%2Fgovernance?ref=badge_large)
