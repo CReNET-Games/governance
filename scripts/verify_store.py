@@ -88,15 +88,22 @@ def resolve_git_dir(repo: Path) -> Path:
     return (repo / ".git").resolve()
 
 
-def compute_staged_verify_key(repo: Path) -> str:
+def compute_staged_verify_key(repo: Path, *, head_override: str | None = None) -> str:
     """Compute a read-only 12-hex SHA-256 fingerprint of `(HEAD, staged index entries)`."""
-    head_res = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD"],
-        cwd=str(repo),
-        capture_output=True,
-        check=False,
-    )
-    head_token = head_res.stdout.strip() if head_res.returncode == 0 and head_res.stdout.strip() else UNBORN_HEAD.encode("utf-8")
+    if head_override is not None:
+        head_token = head_override.strip().encode("utf-8")
+    else:
+        head_res = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=str(repo),
+            capture_output=True,
+            check=False,
+        )
+        head_token = (
+            head_res.stdout.strip()
+            if head_res.returncode == 0 and head_res.stdout.strip()
+            else UNBORN_HEAD.encode("utf-8")
+        )
 
     stage_res = subprocess.run(
         ["git", "ls-files", "--stage", "-z"],

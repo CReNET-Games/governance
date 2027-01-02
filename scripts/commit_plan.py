@@ -216,6 +216,43 @@ def save_commit_plan(
     return plan
 
 
+def _head_parent_or_unborn(repo: Path) -> str | None:
+    """Return `HEAD^` SHA, `UNBORN` for a root commit, or `None` if unborn."""
+    import atomic_commit
+
+    res = atomic_commit.run_git(["rev-parse", "--verify", "HEAD^"], repo, check=False)
+    sha = res.stdout.strip()
+    if res.returncode == 0 and sha:
+        return sha
+    if atomic_commit.has_head_commit(repo):
+        return UNBORN_HEAD
+    return None
+
+
+def _is_manual_commit_of_current_step(
+    repo: Path,
+    plan: Mapping[str, Any],
+) -> tuple[bool, bool]:
+    """Detect whether the user manually ran `git commit` on the staged slice.
+
+    Returns `(was_manually_committed, matches_expected_verify_key)`.
+    """
+    import atomic_commit
+
+    if not plan.get(PlanKey.STAGED_CURRENT):
+        return (False, False)
+    cur_head = current_head_or_unborn(repo)
+    expected_head = str(plan.get(PlanKey.EXPECTED_HEAD) or UNBORN_HEAD)
+    if cur_head == expected_head:
+        return (False, False)
+    if _head_parent_or_unborn(repo) != expected_head:
+        return (False, False)
+    if atomic_commit.get_staged_files(repo):
+        return (False, False)
+    reconstructed_key = compute_staged_verify_key(repo, head_override=expected_head)
+    return (True, reconstructed_key == plan.get(PlanKey.EXPECTED_STAGED_KEY))
+
+
 def detect_plan_drift(
     repo: Path,
     plan: Mapping[str, Any],
@@ -234,10 +271,19 @@ def detect_plan_drift(
 
     cur_head = current_head_or_unborn(repo)
     expected_head = str(plan.get(PlanKey.EXPECTED_HEAD) or UNBORN_HEAD)
+    manual_committed, manual_key_ok = _is_manual_commit_of_current_step(repo, plan)
     if cur_head != expected_head:
-        blocking_drifts.append(f"HEAD moved from {expected_head[:12]} to {cur_head[:12]}.")
-
-    if plan.get(PlanKey.STAGED_CURRENT) and not allow_staged_edits:
+        if manual_committed:
+            if not manual_key_ok and not allow_staged_edits:
+                reconstructed_key = compute_staged_verify_key(repo, head_override=expected_head)
+                blocking_drifts.append(
+                    f"Current step was committed manually at {cur_head[:12]} with modified staged content "
+                    f"(expected verify key {plan.get(PlanKey.EXPECTED_STAGED_KEY)}, got {reconstructed_key}). "
+                    "Re-run with --allow-staged-edits if intentional."
+                )
+        else:
+            blocking_drifts.append(f"HEAD moved from {expected_head[:12]} to {cur_head[:12]}.")
+    elif plan.get(PlanKey.STAGED_CURRENT) and not allow_staged_edits:
         cur_stage = compute_staged_verify_key(repo)
         expected_stage = plan.get(PlanKey.EXPECTED_STAGED_KEY)
         if cur_stage != expected_stage:
@@ -307,16 +353,30 @@ def advance_commit_plan(
     steps = list(plan.get(PlanKey.STEPS) or [])
     p_path = plan_file_path(repo, plan_path_override)
     committed_step: dict[str, Any] | None = None
+    manual_committed, _manual_key_ok = _is_manual_commit_of_current_step(repo, plan)
 
     if plan.get(PlanKey.STAGED_CURRENT):
-        atomic_commit.run_git(["commit", "-m", steps[cursor][PlanKey.MESSAGE]], repo)
-        committed_sha = current_head_or_unborn(repo)
-        committed_step = {
-            PlanKey.INDEX: cursor + 1,
-            PlanKey.TOTAL: len(steps),
-            PlanKey.SHA: committed_sha,
-            PlanKey.MESSAGE: steps[cursor][PlanKey.MESSAGE],
-        }
+        if manual_committed:
+            committed_sha = current_head_or_unborn(repo)
+            subject = (
+                atomic_commit.run_git(["log", "-1", "--pretty=%s"], repo, check=False).stdout.strip()
+                or steps[cursor][PlanKey.MESSAGE]
+            )
+            committed_step = {
+                PlanKey.INDEX: cursor + 1,
+                PlanKey.TOTAL: len(steps),
+                PlanKey.SHA: committed_sha,
+                PlanKey.MESSAGE: subject,
+            }
+        else:
+            atomic_commit.run_git(["commit", "-m", steps[cursor][PlanKey.MESSAGE]], repo)
+            committed_sha = current_head_or_unborn(repo)
+            committed_step = {
+                PlanKey.INDEX: cursor + 1,
+                PlanKey.TOTAL: len(steps),
+                PlanKey.SHA: committed_sha,
+                PlanKey.MESSAGE: steps[cursor][PlanKey.MESSAGE],
+            }
         cursor += 1
 
     if cursor >= len(steps):

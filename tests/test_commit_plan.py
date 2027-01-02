@@ -138,3 +138,53 @@ def test_commit_plan_show_and_clear(plan_repo: Path, tmp_path: Path, capsys: pyt
 
     assert atomic_commit.main(["--repo", str(plan_repo), "plan", "--clear"]) == 0
     assert "Cleared commit plan." in capsys.readouterr().out
+
+
+def test_commit_plan_supports_manual_git_commit_before_git_next(
+    plan_repo: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    (plan_repo / "a.ts").write_text("export const A = 1;\n", encoding="utf-8")
+    (plan_repo / "b.ts").write_text("export const B = 2;\n", encoding="utf-8")
+    (plan_repo / "c.ts").write_text("export const C = 3;\n", encoding="utf-8")
+
+    plan_file = tmp_path / "manual.json"
+    plan_file.write_text(
+        json.dumps(
+            [
+                {"message": "feat: add a", "files": ["a.ts"]},
+                {"message": "feat: add b", "files": ["b.ts"]},
+                {"message": "feat: add c", "files": ["c.ts"]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    assert atomic_commit.main(["--repo", str(plan_repo), "plan", "--set", str(plan_file), "--stage-first", "--skip-worktree"]) == 0
+    capsys.readouterr()
+
+    # 1. Clean manual `git commit` on Step 1 -> `next` recognizes it without double-committing
+    subprocess.run(["git", "commit", "-m", "feat: custom manual commit for a"], cwd=plan_repo, check=True, capture_output=True)
+    manual_sha = commit_plan.current_head_or_unborn(plan_repo)
+    assert atomic_commit.main(["--repo", str(plan_repo), "next", "--skip-worktree"]) == 0
+    out1 = capsys.readouterr().out
+    assert "Committed 1/3" in out1
+    assert "feat: custom manual commit for a" in out1
+    assert "Staged 2/3" in out1
+    assert commit_plan.current_head_or_unborn(plan_repo) == manual_sha
+
+    # 2. Modified staged content manually committed on Step 2 -> fails closed unless --allow-staged-edits
+    (plan_repo / "b.ts").write_text("export const B = 200;\n", encoding="utf-8")
+    subprocess.run(["git", "add", "b.ts"], cwd=plan_repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "feat: edited b"], cwd=plan_repo, check=True, capture_output=True)
+    assert atomic_commit.main(["--repo", str(plan_repo), "next", "--skip-worktree"]) == 2
+    assert "modified staged content" in capsys.readouterr().err
+    assert atomic_commit.main(["--repo", str(plan_repo), "next", "--skip-worktree", "--allow-staged-edits"]) == 0
+    assert "Staged 3/3" in capsys.readouterr().out
+
+    # 3. Manual commit on final Step 3 -> marks plan complete and deletes manifest
+    subprocess.run(["git", "commit", "-m", "feat: add c manually"], cwd=plan_repo, check=True, capture_output=True)
+    assert atomic_commit.main(["--repo", str(plan_repo), "next", "--skip-worktree"]) == 0
+    assert "Commit plan complete." in capsys.readouterr().out
+    assert not commit_plan.plan_file_path(plan_repo).exists()
