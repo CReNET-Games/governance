@@ -71,10 +71,10 @@ Implemented across [`scripts/atomic_commit.py`](scripts/atomic_commit.py), [`scr
 | **Provenance** | `move_asset_provenance` | Relocates or graduates tracked artifacts while preserving lineage (`previous_paths`) and recomputing SHA-256 digests. |
 | **Provenance** | `audit_asset_provenance` | Audits repository and `artifacts/` media against `docs/assets_ledger.json` for unlogged files, orphan entries, and stale SHA-256 hashes. |
 
-- **`<1ms` Tool-Filtered Hooks & Loop-Guarded `Stop` Gates ([`scripts/check_assets.py`](scripts/check_assets.py)):**
-  - **`PostToolUse`:** Scoped strictly to side-effecting tool matchers (`invoke_subagent|send_message|run_command|call_mcp_tool|mcp_.*` in Antigravity/Cursor; `Bash|Task|Agent|mcp__.*` in Claude Code) with regex fast-skip (`SAFE_COMMAND_RE`) for read-only Git, search, and test invocations (`<1ms` hot path). Captures tool/prompt metadata into a per-conversation `/tmp` marker when unlogged assets are created.
-  - **`PostInvocation` & `Stop`:** Consumes `/tmp` markers with zero Git scans on normal coding turns (`injectSteps`) and enforces a session-end `Stop` gate honoring `continuationActive`, `stop_hook_active`, and `terminationReason` guards so continuation hooks never loop infinitely.
-- **Non-Destructive Lifecycle ([`setup.sh`](setup.sh)):** JSON-merges MCP server and hook registrations into existing Antigravity (`~/.gemini/antigravity/mcp_config.json`), Cursor (`~/.cursor/mcp.json`), and Claude Code (`~/.claude.json`, `.claude/settings.json`) configurations without clobbering sibling servers or hooks, supporting `--global`, submodule/repo-local install, `--no-asset-provenance`, and `--uninstall`.
+- **`<1ms` Unified Hook Dispatcher & Loop-Guarded `Stop` Gates ([`scripts/hook.py`](scripts/hook.py), [`scripts/harness.py`](scripts/harness.py)):**
+  - **Minimal Entrypoints:** `.agents/hooks.json` runs `python3 ./hook.py` and `.claude/settings.json` runs `python3 "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/hook.py"` with zero inline shell loops or CLI flags. `scripts/harness.py` auto-detects Antigravity, Claude Code, and Cursor payloads and normalizes workspace roots, diff scoping, and UID-scoped temp markers.
+  - **Routed Checks:** Routes code-edit tools (`write_file`, `create_file`, `edit_file`, `Write`, `Edit`, `MultiEdit`) to [`scripts/code_validations.py`](scripts/code_validations.py) (`scripts/validators/`) and side-effecting shell/subagent/MCP tools to [`scripts/check_assets.py`](scripts/check_assets.py) fast-skip & prompt capture.
+- **Non-Destructive Lifecycle ([`setup.sh`](setup.sh)):** JSON-merges MCP server registrations into Antigravity (`~/.gemini/config/mcp_config.json`), Cursor (`~/.cursor/mcp.json`), and Claude Code (`~/.claude.json`), and links rules, skills, and `hook.py` into host repos with `--global`, `--no-asset-provenance`, and `--clean`.
 
 ---
 
@@ -88,8 +88,7 @@ For repositories that version binary media, [`scripts/ledger.py`](scripts/ledger
 ```bash
 # Log a multi-step provenance recipe (AI concept -> human SVG vectorization)
 python3 scripts/ledger.py --repo . log ui/icons/status-badge.svg \
-  --step-json '{"actor":"ai","tool":"image-gen","prompt":"Minimal monochrome shield icon, flat vector silhouette","summary":"Generated initial silhouette reference"}' \
-  --step-json '{"actor":"human","tool":"vector-editor","summary":"Redrew clean SVG paths and optimized viewBox"}'
+  --steps-json '[{"actor":"ai","tool":"image-gen","prompt":"Minimal monochrome shield icon, flat vector silhouette","summary":"Generated initial silhouette reference"},{"actor":"human","tool":"vector-editor","summary":"Redrew clean SVG paths and optimized viewBox"}]'
 
 # Graduate an intermediate artifact while preserving lineage & updating SHA-256
 python3 scripts/ledger.py --repo . move artifacts/raw_loop.wav assets/audio/ambient_loop.ogg \
@@ -97,7 +96,7 @@ python3 scripts/ledger.py --repo . move artifacts/raw_loop.wav assets/audio/ambi
 
 # Audit tracked media & SHA-256 integrity, or emit a Markdown compliance summary
 python3 scripts/ledger.py --repo . verify --strict-hashes
-python3 scripts/ledger.py --repo . report --format markdown
+python3 scripts/ledger.py --repo . report
 ```
 
 ---
@@ -128,6 +127,9 @@ make test
 
 # Lint SKILL.md / rule YAML frontmatter, token budgets, Claude symlinks & portable Markdown links
 make lint-skills
+
+# Run static code validations (e.g., no-string-literal-union, no-magic-string-literal)
+make lint-code
 
 # Run the 2-stage LLM-as-Judge & adversarial behavioral evaluation suite
 GEMINI_API_KEY="..." make test-evals
