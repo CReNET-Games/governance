@@ -18,17 +18,15 @@ if str(REPO_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_SCRIPTS_DIR))
 
 import atomic_commit  # noqa: E402
+import harness  # noqa: E402
 import ledger  # noqa: E402
+import verify_store  # noqa: E402
 
 mcp = FastMCP("CrenetGovernance")
 
 
 def _resolve_workspace(workspace_dir: str = ".") -> Path:
-    resolved = Path(workspace_dir).resolve()
-    try:
-        return atomic_commit.get_repo_root(resolved)
-    except Exception:
-        return resolved
+    return harness.find_repo_root(Path(workspace_dir).resolve())
 
 
 @mcp.tool()
@@ -276,6 +274,8 @@ def atomic_commit_verify(
     coverage_cmd: Optional[str] = None,
     coverage_report: Optional[str] = None,
     coverage_mode: Optional[str] = None,
+    compact: bool = True,
+    report_dir: Optional[str] = None,
 ) -> dict:
     """Deterministically verifies that the staged slice (`HEAD + index`) is self-contained and passes checks.
 
@@ -285,6 +285,9 @@ def atomic_commit_verify(
     executes `commands` inside an isolated ephemeral `git write-tree` worktree without
     disturbing the developer's working tree, and evaluates modular coverage ratchets (`vs_head`
     and `vs_upstream`) or test-pairing fallbacks.
+
+    Persists the full bounded report atomically to `<git-dir>/crenet-verify/verify-<key>.json`
+    (and optionally `report_dir`). Returns a low-token compact summary by default (`compact=True`).
 
     Args:
         workspace_dir: Path to the target Git repository or workspace directory.
@@ -297,13 +300,15 @@ def atomic_commit_verify(
         coverage_cmd: Optional override shell command to generate a coverage report inside the worktree.
         coverage_report: Optional worktree-relative coverage report path (Istanbul JSON, coverage.json, lcov.info, or coverage.xml).
         coverage_mode: Optional override enforcement mode ('warn', 'error', or 'off').
+        compact: If True (default), return a compact summary with `report_path` (full report written atomically to disk).
+        report_dir: Optional directory override where the full bounded `verify-<key>.json` report should also be persisted.
 
     Returns:
-        Dictionary with `passed` (bool), `staged_files`, `errors`, `warnings`, `size_metrics`,
-        `coverage`, and `command_results`.
+        Compact summary dictionary (or full report when `compact=False`) including `passed`,
+        `staged_files`, `errors`, `warnings`, `size_metrics`, `coverage`, `verify_key`, and `report_path`.
     """
     repo = atomic_commit.get_repo_root(Path(workspace_dir).resolve())
-    return atomic_commit.verify_staged_slice(
+    report = atomic_commit.verify_staged_slice(
         repo,
         commands=commands or [],
         skip_worktree=skip_worktree,
@@ -315,6 +320,14 @@ def atomic_commit_verify(
         coverage_reports=[coverage_report] if coverage_report else None,
         coverage_mode=coverage_mode,
     )
+    if report_dir:
+        verify_store.persist_verify_report(
+            repo,
+            report,
+            verify_key=report.get("verify_key"),
+            report_dir_override=Path(report_dir),
+        )
+    return verify_store.format_compact_verify_response(report) if compact else report
 
 
 if __name__ == "__main__":

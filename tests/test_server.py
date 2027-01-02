@@ -283,3 +283,39 @@ def test_atomic_commit_mcp_untracked_chunks_and_lines_staging(
         assert verify["errors"] == []
     else:
         assert any(expected_err_substr in e for e in verify["errors"])
+
+
+def test_atomic_commit_mcp_verify_compact_and_report_dir(mcp_git_repo: Path, tmp_path: Path):
+    """Verifies atomic_commit_verify returns compact JSON by default and persists bounded full reports."""
+    (mcp_git_repo / ".crenet-governance.json").write_text('{"coverage": false}\n', encoding="utf-8")
+    (mcp_git_repo / "hello.py").write_text("def greet() -> str:\n    return 'hi'\n", encoding="utf-8")
+    call_fn(
+        atomic_commit_stage,
+        workspace_dir=str(mcp_git_repo),
+        files=[".crenet-governance.json", "hello.py"],
+        reset=True,
+    )
+
+    custom_dir = tmp_path / "mcp_reports"
+    compact = call_fn(
+        atomic_commit_verify,
+        workspace_dir=str(mcp_git_repo),
+        commands=[f"{sys.executable} -c \"print('hello-verify')\""],
+        compact=True,
+        report_dir=str(custom_dir),
+    )
+    assert compact["passed"] is True
+    assert "command_results" not in compact
+    assert compact["report_path"] is not None
+    report_file = Path(compact["report_path"])
+    assert report_file.parent == custom_dir.resolve()
+    full_on_disk = json.loads(report_file.read_text(encoding="utf-8"))
+    assert full_on_disk["command_results"][0]["stdout"].strip() == "hello-verify"
+
+    full_inline = call_fn(
+        atomic_commit_verify,
+        workspace_dir=str(mcp_git_repo),
+        skip_worktree=True,
+        compact=False,
+    )
+    assert "command_results" in full_inline
