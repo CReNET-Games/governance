@@ -34,7 +34,14 @@ from code_chunks import (  # noqa: E402
     stage_file_lines,
 )
 from code_validations import load_validation_config, validate_staged_file  # noqa: E402
+from commit_plan import (  # noqa: E402
+    advance_commit_plan,
+    clear_commit_plan,
+    load_commit_plan,
+    save_commit_plan,
+)
 from harness import compute_changed_lines_map  # noqa: E402
+from verify_store import persist_verify_report  # noqa: E402
 from commit_sizing import (  # noqa: E402
     DEFAULT_MAX_COMMIT_FILES,
     DEFAULT_MAX_COMMIT_LOGIC_LINES,
@@ -1273,7 +1280,7 @@ def verify_staged_slice(
     )
 
     if not staged:
-        return {
+        empty_report = {
             "passed": False,
             "staged_files": [],
             "errors": ["No files are currently staged in the Git index."],
@@ -1300,6 +1307,8 @@ def verify_staged_slice(
             },
             "command_results": [],
         }
+        persist_verify_report(repo, empty_report)
+        return empty_report
 
     errors: list[str] = []
     known_files = get_all_repo_files(repo)
@@ -1454,7 +1463,7 @@ def verify_staged_slice(
     errors.extend(worktree_result["errors"])
     warnings.extend(worktree_result["warnings"])
 
-    return {
+    result = {
         "passed": len(errors) == 0,
         "staged_files": sorted(staged.keys()),
         "errors": errors,
@@ -1463,6 +1472,8 @@ def verify_staged_slice(
         "coverage": worktree_result["coverage"],
         "command_results": worktree_result["command_results"],
     }
+    persist_verify_report(repo, result)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1650,6 +1661,57 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override coverage enforcement mode ('warn', 'error', or 'off').",
     )
     p_verify.add_argument("--json", action="store_true", help="Output JSON report.")
+
+    # plan
+    p_plan = sub.add_parser(
+        "plan",
+        help="Show, save, or clear the deterministic commit-chain plan used by `git next`.",
+    )
+    p_plan.add_argument(
+        "--set",
+        dest="set_path",
+        default=None,
+        metavar="FILE|-",
+        help="Load a JSON commit plan (array of steps or {\"steps\": [...]}) from file or stdin ('-').",
+    )
+    p_plan.add_argument(
+        "--stage-first",
+        action="store_true",
+        help="Immediately stage and verify step 1 when saving a plan.",
+    )
+    p_plan.add_argument(
+        "--skip-worktree",
+        action="store_true",
+        help="Skip isolated worktree verification when used with --stage-first.",
+    )
+    p_plan.add_argument(
+        "--clear",
+        action="store_true",
+        help="Delete the active commit plan.",
+    )
+    p_plan.add_argument("--json", action="store_true", help="Output JSON report.")
+
+    # next
+    p_next = sub.add_parser(
+        "next",
+        help="Commit the currently staged slice, then stage and verify the next step in the active plan.",
+    )
+    p_next.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Skip running verify on the newly staged next slice.",
+    )
+    p_next.add_argument(
+        "--skip-worktree",
+        action="store_true",
+        help="Only run fast static checks on the newly staged next slice.",
+    )
+    p_next.add_argument(
+        "--allow-staged-edits",
+        action="store_true",
+        help="Allow advancing when only the currently staged index was intentionally hand-edited.",
+    )
+    p_next.add_argument("--json", action="store_true", help="Output JSON report.")
 
     return parser
 
@@ -1863,6 +1925,88 @@ def main(argv: list[str] | None = None) -> int:
                         if res["stderr"]:
                             print(res["stderr"], file=sys.stderr)
         return 0 if report["passed"] else 1
+
+    if args.subcommand == "plan":
+        try:
+            if args.clear:
+                removed = clear_commit_plan(repo)
+                payload = {"cleared": removed}
+                print(json.dumps(payload, indent=2) if args.json else ("Cleared commit plan." if removed else "No active commit plan."))
+                return 0
+            if args.set_path is not None:
+                raw_text = (
+                    sys.stdin.read()
+                    if args.set_path == "-"
+                    else Path(args.set_path).read_text(encoding="utf-8")
+                )
+                parsed = json.loads(raw_text)
+                raw_steps = parsed.get("steps") if isinstance(parsed, dict) else parsed
+                plan = save_commit_plan(
+                    repo,
+                    raw_steps,
+                    stage_first=args.stage_first,
+                    skip_worktree=args.skip_worktree,
+                )
+                if args.json:
+                    print(json.dumps(plan, indent=2))
+                else:
+                    print(f"✔ Saved commit plan ({len(plan['steps'])} step(s)).")
+                    if args.stage_first:
+                        print(f"  Staged step 1/{len(plan['steps'])}: {plan['steps'][0]['message']}")
+                return 0
+            plan = load_commit_plan(repo)
+            if args.json:
+                print(json.dumps(plan, indent=2))
+            elif plan is None:
+                print("No active commit plan.")
+            else:
+                steps = plan.get("steps") or []
+                cursor = int(plan.get("cursor", 0))
+                print(f"Active commit plan ({len(steps)} step(s), cursor={cursor + 1}/{len(steps)}):")
+                for idx, st in enumerate(steps):
+                    marker = "->" if idx == cursor else ("✔ " if idx < cursor else "  ")
+                    print(f"  {marker} {idx + 1}. {st.get('message', '')}")
+            return 0
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            if args.json:
+                print(json.dumps({"passed": False, "error": str(exc)}))
+            else:
+                print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+
+    if args.subcommand == "next":
+        try:
+            result = advance_commit_plan(
+                repo,
+                no_verify=args.no_verify,
+                skip_worktree=args.skip_worktree,
+                allow_staged_edits=args.allow_staged_edits,
+            )
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                committed = result.get("committed")
+                if committed:
+                    print(
+                        f"✔ Committed {committed['index']}/{committed['total']} "
+                        f"({committed['sha'][:7]}): {committed['message']}"
+                    )
+                if result.get("completed"):
+                    print("✔ Commit plan complete.")
+                else:
+                    nxt = result["next_step"]
+                    print(f"→ Staged {nxt['index']}/{nxt['total']}: {nxt['message']}")
+                    if result.get("diff_stat"):
+                        print(result["diff_stat"], end="")
+                for warn in result.get("warnings") or []:
+                    print(f"  ⚠ {warn}")
+            return 0
+        except (OSError, ValueError) as exc:
+            if args.json:
+                print(json.dumps({"passed": False, "error": str(exc)}))
+            else:
+                print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
 
     return 1
 
