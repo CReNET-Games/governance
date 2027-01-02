@@ -21,6 +21,7 @@ Load this reference when `coverage_onboarding` appears in `status`, when configu
 - **`command`** *(string, optional)*: Shell command executed inside the isolated `/tmp` verification worktree (with `.venv/bin` and `node_modules/.bin` on `PATH` and `COVERAGE_FILE` isolated to the worktree). Omit if one of the `--cmd` commands already writes the coverage report.
 - **`report_path` / `report_paths`** *(string or string[], optional)*: Worktree-relative report path(s). Use `report_paths: ["client/coverage/coverage-summary.json", "coverage.json"]` in polyglot (`TS + Python`) or multi-package monorepos to merge snapshots automatically. When omitted, auto-discovers standard locations (`coverage/coverage-summary.json`, `coverage/coverage-final.json`, `coverage/lcov.info`, `lcov.info`, `coverage.json`, `coverage/coverage.xml`, `coverage.xml`).
 - **`mode`** (`"warn"` | `"error"`, default `"warn"`): `"warn"` emits non-blocking warnings (`passed` remains `true`); `"error"` fails `verify` (`passed = false`) on coverage regressions.
+- **`min_pct`** *(number, default `80`)*: Minimum incremental coverage percentage required on net new lines when `delta_missed > 0`, so well-tested new modules (`>= min_pct`) pass `"mode": "error"` without requiring `100%` line coverage.
 - **Explicit Opt-Out**: Set `{"coverage": false}` in `.crenet-governance.json` (or pass `--coverage-mode off` / `coverage_mode="off"`) to disable coverage ratchets, onboarding prompts, and test-pairing warnings.
 
 ---
@@ -44,7 +45,7 @@ Instead of asserting raw coverage `%` alone, `verify` compares **uncovered state
 1. **`vs_head` (Per-Commit Ratchet)**: Compares the staged slice against `HEAD`.
    - **Deleting covered dead code**: `covered_lines` and `total_lines` drop, which can lower `%` (e.g., `90% -> 83%`), **but `delta_missed <= 0`** $\rightarrow$ **no false-positive regression**.
    - **Moving/extracting functions across files**: Repo-wide `delta_missed == 0` $\rightarrow$ **no false-positive regression**.
-   - **Adding untested branches/functions**: `delta_missed > 0` $\rightarrow$ flags `Coverage regression` and pinpoints the staged files whose `missed` count grew.
+   - **Adding untested branches/functions**: When `delta_missed > 0`, `verify` checks both existing-line coverage loss (`delta_total <= 0`) and incremental coverage on net new lines (`< min_pct`, default `80%`). Well-tested new modules (`>= min_pct`) pass `"mode": "error"` without requiring literally `100%` line coverage; otherwise `verify` flags `Coverage regression` and pinpoints the regressed staged files.
 2. **`vs_upstream` (Branch-Wide Anchor)**: Compares against the merge-base with `@{upstream}` / `origin/main` so cumulative uncovered lines across a long commit chain remain visible.
 
 ### Bounded Upstream-Pinned Cache

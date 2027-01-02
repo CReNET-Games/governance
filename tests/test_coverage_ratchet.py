@@ -105,8 +105,21 @@ def test_load_coverage_config(
     cfg = coverage_ratchet.load_coverage_config(git_repo, staged=staged_map, **cli_kwargs)
     assert cfg.state == expected_state
     assert cfg.mode == expected_mode
+    assert cfg.min_pct == 80.0
     assert cfg.command == expected_cmd
     assert cfg.report_paths == expected_reports
+
+
+def test_load_coverage_config_min_pct_override(git_repo: Path):
+    """Verifies load_coverage_config parses optional min_pct threshold."""
+    (git_repo / ".crenet-governance.json").write_text(
+        '{"coverage": {"report_path": "cov.json", "mode": "error", "min_pct": 85}}',
+        encoding="utf-8",
+    )
+    cfg = coverage_ratchet.load_coverage_config(git_repo)
+    assert cfg.state == "configured"
+    assert cfg.mode == "error"
+    assert cfg.min_pct == 85.0
 
 
 def test_coverage_cache_bounded_eviction_preserves_pinned_upstream(git_repo: Path, tmp_path: Path):
@@ -287,6 +300,61 @@ def test_compare_coverage_snapshots(
     assert diff["regressed"] is expected_regressed
     assert diff["delta_missed"] == expected_delta_missed
     assert [f["path"] for f in diff["regressed_files"]] == expected_files
+
+
+def test_compare_coverage_snapshots_incremental_and_multifile():
+    """Verifies incremental min_pct allows well-tested new code while catching untested additions and unstaged loss."""
+    baseline = coverage_ratchet.CoverageSnapshot(
+        total_lines=10,
+        covered_lines=8,
+        missed_lines=2,
+        pct=80.0,
+        files={"src/a.py": coverage_ratchet.FileCoverageStat(10, 8, 2)},
+    )
+    # 1. Well-tested expansion: +20 total, +18 covered, +2 missed (90% >= 80%)
+    good_expanded = coverage_ratchet.CoverageSnapshot(
+        total_lines=30,
+        covered_lines=26,
+        missed_lines=4,
+        pct=round(100.0 * 26 / 30, 2),
+        files={"src/a.py": coverage_ratchet.FileCoverageStat(30, 26, 4)},
+    )
+    diff_good = coverage_ratchet.compare_coverage_snapshots(
+        good_expanded, baseline, ["src/a.py"], min_new_pct=80.0
+    )
+    assert diff_good["regressed"] is False
+    assert diff_good["regressed_files"] == []
+
+    # 2. Multi-file commit: good file (20/20 = 100%) + untested file (0/5 = 0%)
+    mixed = coverage_ratchet.CoverageSnapshot(
+        total_lines=35,
+        covered_lines=28,
+        missed_lines=7,
+        pct=round(100.0 * 28 / 35, 2),
+        files={
+            "src/a.py": coverage_ratchet.FileCoverageStat(10, 8, 2),
+            "src/good.py": coverage_ratchet.FileCoverageStat(20, 20, 0),
+            "src/untested.py": coverage_ratchet.FileCoverageStat(5, 0, 5),
+        },
+    )
+    diff_mixed = coverage_ratchet.compare_coverage_snapshots(
+        mixed, baseline, ["src/good.py", "src/untested.py"], min_new_pct=80.0
+    )
+    assert diff_mixed["regressed"] is True
+    assert [f["path"] for f in diff_mixed["regressed_files"]] == ["src/untested.py"]
+
+    # 3. Unstaged coverage loss (no staged prod paths, existing lines lost coverage)
+    unstaged_loss = coverage_ratchet.CoverageSnapshot(
+        total_lines=10,
+        covered_lines=7,
+        missed_lines=3,
+        pct=70.0,
+        files={"src/a.py": coverage_ratchet.FileCoverageStat(10, 7, 3)},
+    )
+    diff_loss = coverage_ratchet.compare_coverage_snapshots(
+        unstaged_loss, baseline, [], min_new_pct=80.0
+    )
+    assert diff_loss["regressed"] is True
 
 
 def test_build_worktree_env_and_ephemeral_worktree(git_repo: Path):

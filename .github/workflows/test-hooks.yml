@@ -18,7 +18,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Sync dependencies from uv.lock and run full offline test suite
+      - name: Sync dependencies, enforce coverage threshold, and run code validations
         run: |
           uv sync --frozen
-          uv run pytest -m "not llm_eval" -v
+          uv run coverage run --source=scripts,mcp-server -m pytest -m "not llm_eval" -v
+          uv run coverage report --fail-under=80
+          uv run python scripts/code_validations.py --repo .

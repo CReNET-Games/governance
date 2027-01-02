@@ -2,6 +2,19 @@
   "coverage": {
     "command": "coverage run --source=scripts,mcp-server -m pytest -m 'not llm_eval' -q && coverage json -o coverage.json",
     "report_path": "coverage.json",
-    "mode": "warn"
+    "mode": "error",
+    "min_pct": 80
+  },
+  "code_validations": {
+    "unscoped_exclude": {
+      "no-magic-string-literal": [
+        "scripts/atomic_commit.py",
+        "scripts/code_chunks.py",
+        "scripts/commit_sizing.py",
+        "scripts/coverage_parsers.py",
+        "scripts/coverage_ratchet.py",
+        "scripts/ledger.py"
+      ]
+    }
   }
 }

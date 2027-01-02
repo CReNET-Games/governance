@@ -29,6 +29,7 @@ from coverage_parsers import (  # noqa: E402
     merge_coverage_snapshots,
     parse_coverage_report,
 )
+from verify_store import atomic_write_json, resolve_git_dir  # noqa: E402
 
 GOVERNANCE_CONFIG_REL_PATH = ".crenet-governance.json"
 EXECUTABLE_CODE_EXTS = frozenset(
@@ -56,6 +57,7 @@ EXECUTABLE_CODE_EXTS = frozenset(
 )
 MAX_ROLLING_COV_ENTRIES = 16
 MAX_PINNED_COV_ENTRIES = 4
+DEFAULT_MIN_NEW_COVERAGE_PCT = 80.0
 
 
 def _git(args: list[str], repo: Path, *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -89,6 +91,7 @@ class CoverageConfig:
     command: str | None = None
     report_paths: list[str] = field(default_factory=list)
     mode: str = "warn"  # "warn" | "error"
+    min_pct: float = DEFAULT_MIN_NEW_COVERAGE_PCT
     fingerprint: str = ""
 
 
@@ -158,6 +161,7 @@ def load_coverage_config(
     cmd: str | None = None
     report_paths: list[str] = []
     mode = "warn"
+    min_pct = DEFAULT_MIN_NEW_COVERAGE_PCT
     explicitly_enabled = False
 
     if isinstance(raw_cov, dict):
@@ -173,6 +177,9 @@ def load_coverage_config(
         raw_mode = str(raw_cov.get("mode", "warn")).strip().lower()
         if raw_mode in ("warn", "error"):
             mode = raw_mode
+        raw_min_pct = raw_cov.get("min_pct")
+        if isinstance(raw_min_pct, (int, float)) and not isinstance(raw_min_pct, bool):
+            min_pct = max(0.0, min(100.0, float(raw_min_pct)))
 
     if cli_cmd and cli_cmd.strip():
         cmd = cli_cmd.strip()
@@ -188,6 +195,7 @@ def load_coverage_config(
             command=cmd,
             report_paths=report_paths,
             mode=mode,
+            min_pct=min_pct,
             fingerprint=fp,
         )
 
@@ -367,8 +375,9 @@ class CoverageCache:
     def __init__(self, repo: Path, *, cache_path_override: Path | None = None) -> None:
         self.repo = repo
         self._override = cache_path_override
-        repo_hash = hashlib.sha256(str(repo.resolve()).encode("utf-8")).hexdigest()[:12]
-        self.primary_path = cache_path_override or (repo / ".git" / "crenet-coverage-cache.json")
+        git_dir = resolve_git_dir(repo)
+        repo_hash = hashlib.sha256(str(git_dir).encode("utf-8")).hexdigest()[:12]
+        self.primary_path = cache_path_override or (git_dir / "crenet-coverage-cache.json")
         self.fallback_path = (
             cache_path_override
             or Path(tempfile.gettempdir()) / f"crenet-coverage-cache-{repo_hash}.json"
@@ -416,11 +425,10 @@ class CoverageCache:
 
     def _save(self) -> None:
         self._evict()
-        payload = json.dumps({"version": 1, "seq": self.seq, "entries": self.entries}, indent=2)
+        data = {"version": 1, "seq": self.seq, "entries": self.entries}
         for target in (self.primary_path, self.fallback_path):
             try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(payload, encoding="utf-8")
+                atomic_write_json(target, data)
                 return
             except OSError:
                 continue
@@ -502,10 +510,31 @@ def compare_coverage_snapshots(
     current: CoverageSnapshot,
     baseline: CoverageSnapshot,
     staged_prod_paths: Iterable[str],
+    *,
+    min_new_pct: float = DEFAULT_MIN_NEW_COVERAGE_PCT,
 ) -> dict[str, Any]:
-    """Compare `current` coverage against `baseline` using uncovered (`missed_lines`) deltas."""
+    """Compare `current` coverage against `baseline` using missed-line + incremental coverage ratchets.
+
+    - `delta_missed <= 0` never regresses (avoids false positives when deleting covered dead code
+      or moving code across files).
+    - When `delta_missed > 0`, a staged file (or the repo overall) regresses only if existing lines
+      lost coverage (`delta_total <= 0`) or incremental coverage on net new lines is below `min_new_pct`.
+    """
     delta_missed = current.missed_lines - baseline.missed_lines
+    delta_total = current.total_lines - baseline.total_lines
     delta_pct = round(current.pct - baseline.pct, 2)
+
+    if delta_missed <= 0:
+        return {
+            "baseline_missed": baseline.missed_lines,
+            "current_missed": current.missed_lines,
+            "delta_missed": delta_missed,
+            "baseline_pct": baseline.pct,
+            "current_pct": current.pct,
+            "delta_pct": delta_pct,
+            "regressed": False,
+            "regressed_files": [],
+        }
 
     regressed_files: list[dict[str, Any]] = []
     for p in sorted(set(staged_prod_paths)):
@@ -514,18 +543,31 @@ def compare_coverage_snapshots(
             continue
         base_f = baseline.files.get(p)
         base_missed = base_f.missed if base_f is not None else 0
+        base_total = base_f.total if base_f is not None else 0
         f_delta = cur_f.missed - base_missed
-        if f_delta > 0:
+        if f_delta <= 0:
+            continue
+        f_delta_total = cur_f.total - base_total
+        f_inc_pct = (
+            100.0 * (f_delta_total - f_delta) / f_delta_total if f_delta_total > 0 else 0.0
+        )
+        if f_delta_total <= 0 or f_inc_pct < min_new_pct:
             regressed_files.append(
                 {
                     "path": p,
                     "baseline_missed": base_missed,
                     "current_missed": cur_f.missed,
                     "delta_missed": f_delta,
+                    "incremental_pct": round(f_inc_pct, 2),
                 }
             )
 
-    regressed = delta_missed > 0
+    repo_inc_pct = (
+        100.0 * (delta_total - delta_missed) / delta_total if delta_total > 0 else 0.0
+    )
+    repo_wide_regressed = delta_total <= 0 or repo_inc_pct < min_new_pct
+    regressed = bool(regressed_files) or repo_wide_regressed
+
     return {
         "baseline_missed": baseline.missed_lines,
         "current_missed": current.missed_lines,
@@ -804,7 +846,9 @@ def _evaluate_baseline_ratchet(
         timeout=command_timeout,
     )
     if head_snap is not None:
-        vs_head = compare_coverage_snapshots(staged_snap, head_snap, staged_prod_paths)
+        vs_head = compare_coverage_snapshots(
+            staged_snap, head_snap, staged_prod_paths, min_new_pct=cov_cfg.min_pct
+        )
 
     if anchor is not None:
         anchor_ref, anchor_sha, anchor_tree_sha = anchor
@@ -823,7 +867,9 @@ def _evaluate_baseline_ratchet(
             )
         )
         if upstream_snap is not None:
-            vs_upstream = compare_coverage_snapshots(staged_snap, upstream_snap, staged_prod_paths)
+            vs_upstream = compare_coverage_snapshots(
+                staged_snap, upstream_snap, staged_prod_paths, min_new_pct=cov_cfg.min_pct
+            )
             vs_upstream["anchor_ref"] = anchor_ref
             vs_upstream["anchor_commit"] = anchor_sha[:12]
 
